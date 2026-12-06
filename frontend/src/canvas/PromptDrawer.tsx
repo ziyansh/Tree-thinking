@@ -17,6 +17,7 @@ import { WebSearchToggle } from './WebSearchToggle'
 import { UrlChips } from './UrlChips'
 import { splitUrls } from '../lib/urlChips'
 import { useUrlChips } from '../lib/useUrlChips'
+import { isAttachmentViewBlur } from '../lib/attachmentView'
 
 interface PromptDrawerProps {
   node: NodeDTO
@@ -103,6 +104,8 @@ export function PromptDrawer({ node, initialEditing = false, onClose }: PromptDr
   useEffect(() => {
     if (!editing) return
     const handleWindowBlur = () => {
+      // 查看自己上传的附件会切到新标签：不退出编辑态
+      if (isAttachmentViewBlur()) return
       if (submitting || suppressBlurRef.current) return
       setEditing(false)
     }
@@ -113,6 +116,8 @@ export function PromptDrawer({ node, initialEditing = false, onClose }: PromptDr
   /** 焦点移出抽屉容器且不在提交中时，放弃未提交的修改并恢复只读 */
   const handleBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (!editing || submitting || suppressBlurRef.current) return
+    // 查看自己上传的附件会切到新标签：不退出编辑态
+    if (isAttachmentViewBlur()) return
     const next = event.relatedTarget as Node | null
     if (next) {
       if (containerRef.current?.contains(next)) return
@@ -123,7 +128,7 @@ export function PromptDrawer({ node, initialEditing = false, onClose }: PromptDr
     window.setTimeout(() => {
       const active = document.activeElement
       if (active && containerRef.current?.contains(active)) return
-      if (suppressBlurRef.current) return
+      if (suppressBlurRef.current || isAttachmentViewBlur()) return
       setEditing(false)
     }, 0)
   }
@@ -196,7 +201,10 @@ export function PromptDrawer({ node, initialEditing = false, onClose }: PromptDr
               if (pasteAttachments(event)) return
               urlChips.absorbPaste(event, setDraft)
             }}
-            onBlur={() => setDraft(urlChips.absorbText(draft))}
+            onBlur={() => {
+              // 查看自己上传的附件不算失焦：不触发链接整理
+              if (!isAttachmentViewBlur()) setDraft(urlChips.absorbText(draft))
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()

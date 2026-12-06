@@ -19,6 +19,7 @@ import type { Edge, Node } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { Brain, Globe, LayoutGrid, Maximize, Minus, Plus } from 'lucide-react'
 import { CardNode } from './CardNode'
+import { CanvasContextMenu } from './CanvasContextMenu'
 import { CanvasSearch } from './CanvasSearch'
 import { NoteNode } from './NoteNode'
 import { BranchInputNode } from './BranchInputNode'
@@ -36,8 +37,9 @@ import {
 } from './noteLink'
 import type { NoteLinkSourceKind, NoteLinkStartPayload } from './noteLink'
 import { NOTE_DEFAULT_HEIGHT, NOTE_DEFAULT_WIDTH, useGraphStore } from '../store/graphStore'
-import type { GraphFlowNode } from '../store/graphStore'
+import type { GraphFlowNode, CardFlowNode } from '../store/graphStore'
 import { DOT_COLORS, resolveTheme, cardFontScale } from '../lib/theme'
+import { collapsedCardHeight } from '../lib/cardLayout'
 import { useSpacePressed } from '../lib/spaceKey'
 import {
   bumpUiLayer,
@@ -156,10 +158,11 @@ function collectSubtreeIds(cards: GraphFlowNode[], rootIds: string[]): string[] 
 const SNAP_GRID = 20
 const SNAP_THRESHOLD = 8
 
-/** 卡片实际尺寸：笔记使用自身宽高，聊天卡片使用全局尺寸 */
+/** 卡片实际尺寸：笔记使用自身宽高，聊天卡片折叠时只保留标题高度 */
 function cardRectSize(
   card: GraphFlowNode,
   cardSize: { width: number; height: number },
+  collapsedHeight = cardSize.height,
 ): { width: number; height: number } {
   const node = card.data.node
   if (node.nodeType === 'note') {
@@ -168,18 +171,22 @@ function cardRectSize(
       height: node.height ?? cardSize.height,
     }
   }
-  return cardSize
+  return {
+    width: cardSize.width,
+    height: node.collapsed ? collapsedHeight : cardSize.height,
+  }
 }
 
 /** 卡片在画布坐标中的矩形 */
 function nodeRect(
   card: GraphFlowNode,
   cardSize: { width: number; height: number },
+  collapsedHeight = cardSize.height,
 ): Rect {
   return {
     x: card.position.x,
     y: card.position.y,
-    ...cardRectSize(card, cardSize),
+    ...cardRectSize(card, cardSize, collapsedHeight),
   }
 }
 
@@ -289,6 +296,8 @@ function CanvasInner() {
   const toggleSelected = useGraphStore((state) => state.toggleSelected)
   const clearSelection = useGraphStore((state) => state.clearSelection)
   const deleteSelected = useGraphStore((state) => state.deleteSelected)
+  const toggleCollapsed = useGraphStore((state) => state.toggleCollapsed)
+  const toggleBranchAbove = useGraphStore((state) => state.toggleBranchAbove)
   const selectedNodeIds = useGraphStore((state) => state.selectedNodeIds)
   const focusRequest = useGraphStore((state) => state.focusRequest)
   const savePosition = useGraphStore((state) => state.savePosition)
@@ -315,6 +324,12 @@ function CanvasInner() {
   const [layoutAnimating, setLayoutAnimating] = useState(false)
   /** 是否正在拖动卡片：给画布外层加 class，供样式关闭拖动期间的重效果 */
   const [isNodeDragging, setIsNodeDragging] = useState(false)
+  /** 右键菜单：nodeId 为 null 表示画布空白 / 非聊天节点，只提供「自动整理」 */
+  const [cardMenu, setCardMenu] = useState<{ nodeId: string | null; x: number; y: number } | null>(null)
+  // 菜单始终读取最新节点：折叠 / 勾选后菜单保持打开也能即时更新文案与选中态
+  const menuNode = cardMenu
+    ? (nodes.find((item) => item.id === cardMenu.nodeId)?.data.node ?? null)
+    : null
   /** 空白处指针状态：按下坐标、延迟计时与是否已进入平移 */
   const pointerRef = useRef<PanePointerState | null>(null)
   /** 平移开始时的视口，位移按屏幕像素累加 */
@@ -430,7 +445,11 @@ function CanvasInner() {
       const viewport = getViewport()
       const measured = getNode(focusRequest.nodeId)?.measured
       const width = measured?.width ?? storeNode.data.node.width ?? cardSize.width
-      const height = measured?.height ?? storeNode.data.node.height ?? cardSize.height
+      // 折叠卡片按标题高度兜底；优先使用实际测量高度
+      const fallbackHeight = storeNode.data.node.collapsed
+        ? collapsedCardHeight(preferences.cardFontSize)
+        : cardSize.height
+      const height = measured?.height ?? storeNode.data.node.height ?? fallbackHeight
 
       // 缩放策略：keep 保持、reset 至少 100%、fit 让整张卡片落在视口 82% 内
       let zoom = viewport.zoom
@@ -498,6 +517,7 @@ function CanvasInner() {
     focusRequest,
     cardSize.width,
     cardSize.height,
+    preferences.cardFontSize,
     getNode,
     getViewport,
     screenToFlowPosition,
@@ -551,7 +571,11 @@ function CanvasInner() {
       const nodeType = card.data.node.nodeType
       if (payload.kind === 'answer' ? nodeType !== 'chat' : nodeType !== 'note') return
 
-      const rect = nodeRect(card, initialState.cardSize)
+      const rect = nodeRect(
+        card,
+        initialState.cardSize,
+        collapsedCardHeight(initialState.preferences.cardFontSize),
+      )
       // 连接点尺寸随卡片字号缩放，端点必须用同一比例计算圆心
       const linkScale = (initialState.preferences.cardFontSize || 14) / 14
       const origin =
@@ -575,6 +599,7 @@ function CanvasInner() {
         zoom: number,
       ): { nodeId: string; anchor: { x: number; y: number } } | null => {
         const current = useGraphStore.getState()
+        const collapsedHeight = collapsedCardHeight(current.preferences.cardFontSize)
         // 回答端只能连笔记，笔记端只能连回答
         const wantNote = payload.kind === 'answer'
         let best: { nodeId: string; anchor: { x: number; y: number } } | null = null
@@ -586,7 +611,9 @@ function CanvasInner() {
         for (const item of current.nodes) {
           const isNote = item.data.node.nodeType === 'note'
           if (isNote !== wantNote) continue
-          const targetRect = nodeRect(item, current.cardSize)
+          // 折叠卡片不显示笔记连接点，不作为吸附目标
+          if (!isNote && item.data.node.collapsed) continue
+          const targetRect = nodeRect(item, current.cardSize, collapsedHeight)
           const anchor = isNote
             ? noteLinkAnchor(targetRect, linkScale)
             : answerLinkAnchor(targetRect, linkScale)
@@ -609,12 +636,14 @@ function CanvasInner() {
         wantNote: boolean,
       ): GraphFlowNode | null => {
         const current = useGraphStore.getState()
+        const collapsedHeight = collapsedCardHeight(current.preferences.cardFontSize)
         // 后创建的节点通常在上层，倒序命中
         for (let index = current.nodes.length - 1; index >= 0; index -= 1) {
           const item = current.nodes[index]
           const isNote = item.data.node.nodeType === 'note'
           if (isNote !== wantNote) continue
-          if (pointInRect(pointerFlow, nodeRect(item, current.cardSize))) return item
+          if (!isNote && item.data.node.collapsed) continue
+          if (pointInRect(pointerFlow, nodeRect(item, current.cardSize, collapsedHeight))) return item
         }
         return null
       }
@@ -1355,8 +1384,15 @@ function CanvasInner() {
   )
   // 分支输入条同样跟随父卡片移动，堆叠在卡片下方
   const branchInputNodes = useMemo(
-    () => buildBranchInputNodes(branchInputs, nodes, cardSize, preferences.cardGap),
-    [branchInputs, nodes, cardSize, preferences.cardGap],
+    () =>
+      buildBranchInputNodes(
+        branchInputs,
+        nodes,
+        cardSize,
+        preferences.cardGap,
+        collapsedCardHeight(preferences.cardFontSize),
+      ),
+    [branchInputs, nodes, cardSize, preferences.cardGap, preferences.cardFontSize],
   )
   // 动态层级：同类元素中最新显示 / 状态更新 / 获焦者排在最上面
   const layerVersion = useSyncExternalStore(subscribeUiLayer, getUiLayerVersion)
@@ -1489,8 +1525,9 @@ function CanvasInner() {
     const visual = { color: edgeColor, width: edgeWidth }
     // ghost 障碍矩形与 GhostNode 的尺寸同步按字号缩放
     const ghostScale = cardFontScale(preferences.cardFontSize)
+    const collapsedHeight = collapsedCardHeight(preferences.cardFontSize)
 
-    // 所有卡片矩形：聊天卡片用全局尺寸，笔记用自身尺寸，ghost 用固定尺寸
+    // 所有卡片矩形：聊天卡片用全局尺寸（折叠时只留标题），笔记用自身尺寸，ghost 用固定尺寸
     const rects = new Map<string, Rect>()
     for (const item of nodes) {
       const node = item.data.node
@@ -1500,7 +1537,7 @@ function CanvasInner() {
               width: node.width ?? NOTE_DEFAULT_WIDTH,
               height: node.height ?? NOTE_DEFAULT_HEIGHT,
             }
-          : { width: cardWidth, height: cardHeight }
+          : { width: cardWidth, height: node.collapsed ? collapsedHeight : cardHeight }
       rects.set(item.id, { x: item.position.x, y: item.position.y, ...size })
     }
     for (const ghost of ghosts) {
@@ -1734,19 +1771,20 @@ function CanvasInner() {
       offsetY = Math.round((base.y + offsetY) / SNAP_GRID) * SNAP_GRID - base.y
 
       const state = useGraphStore.getState()
+      const collapsedHeight = collapsedCardHeight(state.preferences.cardFontSize)
       const rootCard = state.nodes.find((item) => item.id === node.id)
       if (rootCard) {
-        const size = cardRectSize(rootCard, state.cardSize)
+        const size = cardRectSize(rootCard, state.cardSize, collapsedHeight)
         const others = state.nodes.filter((item) => !origin.positions.has(item.id))
         // 其它卡片的左/中/右、上/中/下三条线都可作为对齐目标
         const xLines = others.flatMap((item) => {
           const x = item.position.x
-          const width = cardRectSize(item, state.cardSize).width
+          const width = cardRectSize(item, state.cardSize, collapsedHeight).width
           return [x, x + width / 2, x + width]
         })
         const yLines = others.flatMap((item) => {
           const y = item.position.y
-          const height = cardRectSize(item, state.cardSize).height
+          const height = cardRectSize(item, state.cardSize, collapsedHeight).height
           return [y, y + height / 2, y + height]
         })
         const left = base.x + offsetX
@@ -1796,6 +1834,7 @@ function CanvasInner() {
       state.preferences.connectionStyle,
       state.preferences.cardGap,
       cardFontScale(state.preferences.cardFontSize),
+      collapsedCardHeight(state.preferences.cardFontSize),
     )
     // 笔记不参与排版，但按母卡片的平均位移跟随平移，无连接时保持原位
     followNotesWithLinks(state.nodes, state.links, positions)
@@ -1887,6 +1926,7 @@ function CanvasInner() {
         state.preferences.cardGap,
         layoutCheckNodeId,
         cardFontScale(state.preferences.cardFontSize),
+        collapsedCardHeight(state.preferences.cardFontSize),
       )
       state.clearLayoutCheck()
       if (!overlap) return
@@ -2063,6 +2103,7 @@ function CanvasInner() {
         // 删除键由 App 的全局快捷键统一处理，关闭库内部删除避免与 store 不一致
         deleteKeyCode={null}
         onNodeClick={(event, node) => {
+          setCardMenu(null)
           // ghost 与分支输入条不可选中；聊天卡片与笔记都参与选中
           if (node.type !== 'card' && node.type !== 'note') return
           // 获焦卡片置顶，避免被其它卡片或输入浮层遮挡
@@ -2078,6 +2119,7 @@ function CanvasInner() {
           }
         }}
         onPaneClick={() => {
+          setCardMenu(null)
           // 平移刚结束的那次点击不算取消选择
           if (suppressPaneClickRef.current) {
             suppressPaneClickRef.current = false
@@ -2087,9 +2129,31 @@ function CanvasInner() {
           if (performance.now() - lastLinkDragEndRef.current < 150) return
           clearSelection()
         }}
-        onNodeDragStart={handleNodeDragStart}
+        onNodeDragStart={(event, node) => {
+          setCardMenu(null)
+          handleNodeDragStart(event, node)
+        }}
         onNodeDrag={handleNodeDrag}
         onNodeDragStop={handleNodeDragStop}
+        onNodeContextMenu={(event, node) => {
+          // 所有节点都阻止浏览器菜单：聊天卡片显示完整操作，其余节点只提供「自动整理」
+          event.preventDefault()
+          if (node.type === 'card') {
+            const data = node.data as CardFlowNode['data']
+            if (data.node.nodeType === 'chat') {
+              bumpUiLayer(node.id)
+              setCardMenu({ nodeId: node.id, x: event.clientX, y: event.clientY })
+              return
+            }
+          }
+          setCardMenu({ nodeId: null, x: event.clientX, y: event.clientY })
+        }}
+        onPaneContextMenu={(event) => {
+          // 画布空白处右键：同样提供「自动整理」
+          event.preventDefault()
+          setCardMenu({ nodeId: null, x: event.clientX, y: event.clientY })
+        }}
+        onMoveStart={() => setCardMenu(null)}
         onMoveEnd={handleMoveEnd}
       >
         {/* 画布样式：无 = 纯色背景；点状 = 规律点阵 */}
@@ -2229,6 +2293,30 @@ function CanvasInner() {
           <ZoomPanel />
         </Panel>
       </ReactFlow>
+
+      {/* 画布右键菜单：卡片操作 + 所有位置都有的「自动整理」 */}
+      {cardMenu && (cardMenu.nodeId === null || menuNode) && (
+        <CanvasContextMenu
+          x={cardMenu.x}
+          y={cardMenu.y}
+          card={
+            menuNode
+              ? {
+                  collapsed: menuNode.collapsed,
+                  branchAbove: menuNode.branchAbove,
+                  showBranchAbove: menuNode.parentId !== null,
+                  onToggleCollapsed: () => void toggleCollapsed(menuNode.id),
+                  onToggleBranchAbove: () => void toggleBranchAbove(menuNode.id),
+                }
+              : undefined
+          }
+          onAutoLayout={() => {
+            setCardMenu(null)
+            void handleAutoLayout()
+          }}
+          onClose={() => setCardMenu(null)}
+        />
+      )}
 
       {/* 连线预览：画布容器内屏幕坐标，随视口换算并随手势实时更新 */}
       {linkPreview && (

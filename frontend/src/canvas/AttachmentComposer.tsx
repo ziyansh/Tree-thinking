@@ -1,9 +1,10 @@
 import { useCallback, useRef, useState } from 'react'
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from 'react'
-import { AlertTriangle, FileText, Film, Music, X } from 'lucide-react'
+import { AlertTriangle, X } from 'lucide-react'
 import { api } from '../api/client'
 import type { ArkModelInfo, AttachmentDTO } from '../api/types'
 import { useGraphStore } from '../store/graphStore'
+import { markAttachmentView } from '../lib/attachmentView'
 
 /** 单文件上限与单节点附件数量上限，与后端保持一致 */
 const MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -85,17 +86,93 @@ export function useAttachmentUploads(initialItems: AttachmentDTO[] = []): Attach
   return { items, uploading, addFiles, remove, clear }
 }
 
-/** 按附件类型选择图标：视频 / 音频使用媒体图标，其余（含 PDF）使用文件图标 */
-function AttachmentKindIcon({ kind, size }: { kind: AttachmentDTO['kind']; size: number }) {
-  // 图标随卡片字号缩放，与附件的文字大小保持一致
-  const scaleClass = size <= 12 ? 'card-scale-icon-sm' : 'card-scale-icon'
-  if (kind === 'video') {
-    return <Film size={size} className={`shrink-0 text-muted ${scaleClass}`} />
+/** 附件大小文案：小于 10 的值保留一位小数，其余取整，与官方 demo 一致 */
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
   }
-  if (kind === 'audio') {
-    return <Music size={size} className={`shrink-0 text-muted ${scaleClass}`} />
-  }
-  return <FileText size={size} className={`shrink-0 text-muted ${scaleClass}`} />
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
+}
+
+/** 附件扩展名：优先取元数据，缺失时从文件名推导；统一大写且不带点 */
+function attachmentExt(attachment: AttachmentDTO): string {
+  const dot = attachment.name.lastIndexOf('.')
+  const raw = attachment.ext || (dot > 0 ? attachment.name.slice(dot) : '')
+  return raw.replace(/^\./, '').toUpperCase()
+}
+
+/** 文件图标底色：按扩展名区分表格 / 演示文稿，其余按附件类型 */
+function fileIconTone(kind: AttachmentDTO['kind'], ext: string): string {
+  if (kind === 'pdf') return '#EE5138'
+  if (['XLS', 'XLSX', 'CSV'].includes(ext)) return '#3FB67F'
+  if (['PPT', 'PPTX'].includes(ext)) return '#FB8E34'
+  if (kind === 'image' || kind === 'video') return '#8B76F6'
+  if (kind === 'audio') return '#16B8A6'
+  return '#418CFF'
+}
+
+/** 彩色文件图标：折角页 + 类型标记，参考 DeepSeek 官方 demo 的文件图标 */
+function AttachmentFileIcon({
+  kind,
+  ext,
+  small,
+}: {
+  kind: AttachmentDTO['kind']
+  ext: string
+  small?: boolean
+}) {
+  // 只给最常见的文档类型画文字标记，其余用线条 / 图形区分
+  const label =
+    kind === 'pdf'
+      ? 'PDF'
+      : ['XLS', 'XLSX', 'CSV'].includes(ext)
+        ? ext.slice(0, 3)
+        : ['PPT', 'PPTX'].includes(ext)
+          ? 'PPT'
+          : ''
+  return (
+    <svg
+      viewBox="0 0 28 28"
+      aria-hidden="true"
+      className={`${small ? 'h-5 w-5' : 'h-7 w-7'} shrink-0`}
+    >
+      <path
+        d="M6 0h9l9 9v15a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4Z"
+        fill={fileIconTone(kind, ext)}
+      />
+      <path d="M15 0l9 9h-5a4 4 0 0 1-4-4V0Z" fill="#fff" fillOpacity=".55" />
+      {label ? (
+        <text x="12.5" y="20" textAnchor="middle" fontSize="6.5" fontWeight="700" fill="#fff">
+          {label}
+        </text>
+      ) : kind === 'video' ? (
+        <path d="M11.5 13.5v8l7-4-7-4Z" fill="#fff" />
+      ) : kind === 'audio' ? (
+        <g fill="#fff" stroke="#fff" strokeWidth="1.4" strokeLinecap="round">
+          <path d="M12 20.4a2 2 0 1 1-1.4-1.9V12l6.4-1.6v6" fill="none" />
+          <circle cx="10" cy="20.4" r="2" stroke="none" />
+          <circle cx="16.4" cy="17.4" r="2" stroke="none" />
+        </g>
+      ) : kind === 'image' ? (
+        <g fill="#fff">
+          <path d="M8.6 21.4l3.3-5.2a1 1 0 0 1 1.7 0l1.9 3 1.2-1.7a1 1 0 0 1 1.7 0l2 3.9H8.6Z" />
+          <circle cx="11.2" cy="13" r="1.8" />
+        </g>
+      ) : (
+        <g stroke="#fff" strokeWidth="1.4" strokeLinecap="round">
+          <path d="M8 15h11" />
+          <path d="M8 19h11" />
+          <path d="M8 23h7" />
+        </g>
+      )}
+    </svg>
+  )
 }
 
 /** 在新窗口打开附件原始文件：PDF / 图片由浏览器直接预览，其它类型交给系统下载或打开 */
@@ -182,58 +259,194 @@ interface AttachmentChipsProps {
   onOpen?: (attachment: AttachmentDTO) => void
 }
 
-/** 横向可换行的附件条：所有附件统一显示文件图标 + 文件名 */
+/** 附件右上角移除按钮：悬停或键盘聚焦时显示 */
+function AttachmentRemoveButton({ small, onRemove }: { small?: boolean; onRemove: () => void }) {
+  return (
+    <button
+      type="button"
+      title="移除附件"
+      aria-label="移除附件"
+      onClick={(event) => {
+        event.stopPropagation()
+        onRemove()
+      }}
+      className={[
+        'absolute right-1 top-1 z-10 flex items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity duration-150 hover:bg-black/75 group-hover/attach:opacity-100 focus-visible:opacity-100',
+        small
+          ? 'h-[calc(16px*var(--card-font-scale))] w-[calc(16px*var(--card-font-scale))]'
+          : 'h-[calc(18px*var(--card-font-scale))] w-[calc(18px*var(--card-font-scale))]',
+      ].join(' ')}
+    >
+      <X size={10} className="card-scale-icon-sm" />
+    </button>
+  )
+}
+
+/** 附件未解析标记：图片贴在左下角，文件卡片放在副标题行 */
+function UnparsedBadge({ className }: { className?: string }) {
+  return (
+    <span
+      title="附件未解析，模型可能看不到内容"
+      aria-label="附件未解析"
+      className={`shrink-0 text-danger ${className ?? ''}`}
+    >
+      <AlertTriangle size={10} className="card-scale-icon-sm" />
+    </span>
+  )
+}
+
+/** 图片附件：显示缩略图，点击打开原图；缩略图加载失败时退回文件卡片 */
+function ImageAttachmentChip({
+  attachment,
+  compact,
+  onRemove,
+  onOpen,
+}: {
+  attachment: AttachmentDTO
+  compact?: boolean
+  onRemove?: (id: string) => void
+  onOpen?: (attachment: AttachmentDTO) => void
+}) {
+  const [failed, setFailed] = useState(false)
+  const unparsed = attachment.parsed === false
+  const boxClass = compact
+    ? 'h-[calc(44px*var(--card-font-scale))] w-[calc(44px*var(--card-font-scale))] rounded-xl'
+    : 'h-[calc(64px*var(--card-font-scale))] w-[calc(64px*var(--card-font-scale))] rounded-2xl'
+  // 没有可访问地址或图片损坏时，按普通文件显示，避免出现空白缩略图
+  if (!attachment.url || failed) {
+    return (
+      <FileAttachmentChip
+        attachment={attachment}
+        compact={compact}
+        onRemove={onRemove}
+        onOpen={onOpen}
+      />
+    )
+  }
+  const preview = (
+    <img
+      src={attachment.url}
+      alt={attachment.name}
+      onError={() => setFailed(true)}
+      className="h-full w-full object-cover"
+    />
+  )
+  return (
+    <div
+      title={attachment.name}
+      className={`group/attach chip-in relative shrink-0 overflow-hidden border border-subtle bg-elevated ${boxClass}`}
+    >
+      {onOpen ? (
+        <a
+          href={attachment.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={attachment.name}
+          onMouseDown={markAttachmentView}
+          className="block h-full w-full cursor-zoom-in"
+        >
+          {preview}
+        </a>
+      ) : (
+        preview
+      )}
+      {unparsed && <UnparsedBadge className="absolute bottom-1 left-1 rounded bg-black/55 p-0.5" />}
+      {onRemove && <AttachmentRemoveButton small={compact} onRemove={() => onRemove(attachment.id)} />}
+    </div>
+  )
+}
+
+/** 普通文件附件：彩色类型图标 + 文件名 + 「扩展名 大小」 */
+function FileAttachmentChip({
+  attachment,
+  compact,
+  onRemove,
+  onOpen,
+}: {
+  attachment: AttachmentDTO
+  compact?: boolean
+  onRemove?: (id: string) => void
+  onOpen?: (attachment: AttachmentDTO) => void
+}) {
+  const ext = attachmentExt(attachment)
+  const unparsed =
+    attachment.parsed === false && ['pdf', 'video', 'audio'].includes(attachment.kind)
+  return (
+    <div
+      title={attachment.name}
+      className={[
+        'group/attach chip-in relative flex max-w-full shrink-0 items-center gap-2 rounded-2xl border border-subtle bg-elevated transition-colors duration-150',
+        compact
+          ? 'h-[calc(44px*var(--card-font-scale))] w-[calc(200px*var(--card-font-scale))] pl-[calc(10px*var(--card-font-scale))] pr-[calc(22px*var(--card-font-scale))]'
+          : 'h-[calc(64px*var(--card-font-scale))] w-[calc(240px*var(--card-font-scale))] pl-[calc(12px*var(--card-font-scale))] pr-[calc(24px*var(--card-font-scale))]',
+        onOpen ? 'cursor-pointer hover:border-strong' : '',
+      ].join(' ')}
+    >
+      <AttachmentFileIcon kind={attachment.kind} ext={ext} small={compact} />
+      <div className="min-w-0 flex-1">
+        <p
+          className={[
+            'truncate',
+            compact ? 'card-scale-12 text-body' : 'card-scale-13 text-ink',
+          ].join(' ')}
+        >
+          {attachment.name}
+        </p>
+        <div className="flex min-w-0 items-center gap-1">
+          <span
+            className={[
+              'truncate text-muted',
+              compact ? 'card-scale-10' : 'card-scale-11',
+            ].join(' ')}
+          >
+            {[ext, formatFileSize(attachment.size)].filter(Boolean).join(' ')}
+          </span>
+          {unparsed && <UnparsedBadge />}
+        </div>
+      </div>
+      {onOpen && attachment.url && (
+        <a
+          href={attachment.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={attachment.name}
+          onMouseDown={markAttachmentView}
+          className="absolute inset-0"
+        />
+      )}
+      {onRemove && <AttachmentRemoveButton small={compact} onRemove={() => onRemove(attachment.id)} />}
+    </div>
+  )
+}
+
+/** 横向可换行的附件条：图片显示缩略图，其余显示文件卡片 */
 export function AttachmentChips({ items, onRemove, compact, onOpen }: AttachmentChipsProps) {
   if (items.length === 0) return null
   return (
     <div
-      className="nodrag flex flex-wrap items-center gap-1.5"
+      className="nodrag flex flex-wrap items-center gap-2"
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
-      {items.map((attachment) => (
-        <div
-          key={attachment.id}
-          title={attachment.name}
-          className={[
-            'chip-in flex min-w-0 items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2 py-1',
-            onOpen ? 'cursor-pointer hover:border-accent' : '',
-          ].join(' ')}
-          onClick={() => onOpen?.(attachment)}
-        >
-          <AttachmentKindIcon kind={attachment.kind} size={compact ? 12 : 14} />
-          <span
-            className="truncate card-scale-12 text-body"
-            style={{ maxWidth: 'calc(120px * var(--card-font-scale))' }}
-          >
-            {attachment.name}
-          </span>
-          {attachment.parsed === false &&
-            ['image', 'pdf', 'video', 'audio'].includes(attachment.kind) && (
-              <span
-                title="附件未解析，模型可能看不到内容"
-                aria-label="附件未解析"
-                className="shrink-0 text-danger"
-              >
-                <AlertTriangle size={11} className="card-scale-icon-sm" />
-              </span>
-            )}
-          {onRemove && (
-            <button
-              type="button"
-              title="移除附件"
-              aria-label="移除附件"
-              onClick={(event) => {
-                event.stopPropagation()
-                onRemove(attachment.id)
-              }}
-              className="nodrag flex h-[calc(16px*var(--card-font-scale))] w-[calc(16px*var(--card-font-scale))] shrink-0 items-center justify-center rounded text-muted transition-colors duration-150 hover:text-danger"
-            >
-              <X size={11} className="card-scale-icon-sm" />
-            </button>
-          )}
-        </div>
-      ))}
+      {items.map((attachment) =>
+        attachment.kind === 'image' ? (
+          <ImageAttachmentChip
+            key={attachment.id}
+            attachment={attachment}
+            compact={compact}
+            onRemove={onRemove}
+            onOpen={onOpen}
+          />
+        ) : (
+          <FileAttachmentChip
+            key={attachment.id}
+            attachment={attachment}
+            compact={compact}
+            onRemove={onRemove}
+            onOpen={onOpen}
+          />
+        ),
+      )}
     </div>
   )
 }

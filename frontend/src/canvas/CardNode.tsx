@@ -28,6 +28,8 @@ import { useSpacePressed } from '../lib/spaceKey'
 import { highlightText } from '../lib/highlight'
 import { remarkSearchFlash } from '../lib/markdownHighlight'
 import { bumpUiLayer } from '../lib/uiLayers'
+import { isAttachmentViewBlur } from '../lib/attachmentView'
+import { collapsedCardHeight } from '../lib/cardLayout'
 import { AttachmentBar } from './AttachmentBar'
 import { AttachmentChips, ArkCapabilityWarning, PdfPageWarning, openAttachment, useAttachmentUploads, usePasteAttachments, useFileDropZone } from './AttachmentComposer'
 import { WebSearchToggle } from './WebSearchToggle'
@@ -60,6 +62,31 @@ const MARKDOWN_CLASS = [
   '[&_th]:border [&_th]:border-subtle [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
   '[&_td]:border [&_td]:border-subtle [&_td]:px-2 [&_td]:py-1',
   '[&_hr]:my-3 [&_hr]:border-subtle',
+].join(' ')
+
+/**
+ * 思考过程 Markdown 样式：保持次要文字的灰度，同时恢复段落、列表与标题的间距，
+ * 避免模型输出的结构化内容挤成一团。
+ */
+const THINKING_MARKDOWN_CLASS = [
+  'nodrag selectable-text inline-block max-w-full align-top text-left leading-[1.6] break-words text-muted',
+  '[&_p]:my-2 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0',
+  '[&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-4',
+  '[&_li]:my-1 [&_li>p]:my-0',
+  '[&_h1]:my-2 [&_h1]:text-[1.1em] [&_h1]:font-semibold [&_h1]:text-body',
+  '[&_h2]:my-2 [&_h2]:text-[1.05em] [&_h2]:font-semibold [&_h2]:text-body',
+  '[&_h3]:my-1.5 [&_h3]:text-[1em] [&_h3]:font-semibold [&_h3]:text-body',
+  '[&_h4]:my-1.5 [&_h4]:font-semibold [&_h4]:text-body',
+  '[&_strong]:font-semibold [&_strong]:text-body',
+  '[&_code]:rounded [&_code]:bg-elevated [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[0.93em] [&_code]:text-ink',
+  '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-elevated [&_pre]:p-2',
+  '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
+  '[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-subtle [&_blockquote]:pl-3',
+  '[&_a]:text-accent [&_a]:underline',
+  '[&_hr]:my-2 [&_hr]:border-subtle',
+  '[&_table]:my-2 [&_table]:w-full [&_table]:border-collapse',
+  '[&_th]:border [&_th]:border-subtle [&_th]:px-1.5 [&_th]:py-1 [&_th]:text-left',
+  '[&_td]:border [&_td]:border-subtle [&_td]:px-1.5 [&_td]:py-1',
 ].join(' ')
 
 /**
@@ -175,6 +202,7 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
   const updateNodeTitle = useGraphStore((state) => state.updateNodeTitle)
   // 全局卡片尺寸：所有画布共用，拖动边缘时实时生效
   const cardSize = useGraphStore((state) => state.cardSize)
+  const cardFontSize = useGraphStore((state) => state.preferences.cardFontSize)
   const setCardSize = useGraphStore((state) => state.setCardSize)
   const saveCardSize = useGraphStore((state) => state.saveCardSize)
   // 选中态以 store 为准，保证程序化切换（新建子卡片）与点击选中的视觉一致
@@ -548,6 +576,68 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
           ? '0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent), 0 2px 12px color-mix(in srgb, var(--bg-canvas) 80%, transparent)'
           : '0 2px 10px color-mix(in srgb, var(--bg-canvas) 75%, transparent)'
 
+  // 折叠卡片只保留标题：高度按字号计算，不渲染正文、工具栏、附件与浮层
+  if (node.collapsed) {
+    return (
+      <div
+        className={[
+          'group card-drag-handle relative flex flex-col justify-center rounded-xl border bg-card px-4 py-3 transition-[border-color,box-shadow] duration-150 ease-out',
+          entering ? 'card-enter' : '',
+          node.pinned ? 'cursor-default' : 'cursor-grab active:cursor-grabbing',
+          isError
+            ? 'border-danger'
+            : isSelected
+              ? 'border-accent'
+              : 'border-subtle hover:border-accent',
+        ].join(' ')}
+        style={{
+          width: cardSize.width,
+          height: collapsedCardHeight(cardFontSize),
+          boxShadow,
+        }}
+      >
+        <Handle id="target-left" type="target" position={Position.Left} isConnectable={false} style={{ opacity: 0 }} />
+        <Handle id="target-top" type="target" position={Position.Top} isConnectable={false} style={{ opacity: 0 }} />
+        <Handle id="target-bottom" type="target" position={Position.Bottom} isConnectable={false} style={{ opacity: 0 }} />
+        <Handle id="source-right" type="source" position={Position.Right} isConnectable={false} style={{ opacity: 0 }} />
+        <Handle id="source-top" type="source" position={Position.Top} isConnectable={false} style={{ opacity: 0 }} />
+        <Handle id="source-bottom" type="source" position={Position.Bottom} isConnectable={false} style={{ opacity: 0 }} />
+        {/* 折叠后保留笔记连接锚点，已有笔记连线仍能定位；折叠态不允许从这里开始拖线 */}
+        <Handle
+          id="note-link-out"
+          type="source"
+          position={Position.Right}
+          isConnectable={false}
+          style={{
+            right: ANSWER_LINK_DOT.right,
+            bottom: ANSWER_LINK_DOT.bottom,
+            top: 'auto',
+            left: 'auto',
+            transform: 'none',
+            opacity: 0,
+            pointerEvents: 'none',
+          }}
+        />
+        <h3
+          data-search-field="title"
+          title={node.question || undefined}
+          className="line-clamp-1 min-w-0 break-words font-semibold leading-snug text-accent"
+          style={{ fontSize: 'calc(var(--card-font-size) + 2px)' }}
+        >
+          {node.question ? (
+            flash ? (
+              <span key={flash.nonce}>{highlightText(node.question, flash.term, 'search-flash')}</span>
+            ) : (
+              node.question
+            )
+          ) : (
+            <span className="text-muted">请输入你的元问题</span>
+          )}
+        </h3>
+      </div>
+    )
+  }
+
   return (
     <div
       className={[
@@ -715,7 +805,7 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
           <button
             type="button"
             onClick={() => setReasoningOpen((open) => !open)}
-            className="nodrag flex w-full items-center gap-1 text-left card-scale-13 text-muted transition-colors duration-150 hover:text-body"
+            className="thinking-toggle nodrag flex w-full items-center gap-1 text-left card-scale-13 text-muted transition-colors duration-150 hover:text-body"
           >
             <ChevronRight
               size={14}
@@ -730,8 +820,15 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
             }`}
           >
             <div className="min-h-0">
-              <div className={`nodrag ${wheelScrollClass} selectable-text mt-2 inline-block max-h-[200px] max-w-full overflow-y-auto whitespace-pre-wrap pr-1 card-scale-13 leading-[1.6] text-muted`}>
-                {node.reasoning}
+              <div className={`nodrag ${wheelScrollClass} selectable-text mt-2 max-h-[200px] max-w-full overflow-y-auto pr-1`}>
+                <div className={`${THINKING_MARKDOWN_CLASS} card-scale-13`}>
+                  <Markdown
+                    remarkPlugins={[remarkGfm, remarkMath]}
+                    rehypePlugins={[rehypeKatex]}
+                  >
+                    {prepareMarkdown(node.reasoning, 0)}
+                  </Markdown>
+                </div>
               </div>
             </div>
           </div>
@@ -766,7 +863,10 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
               if (pasteAttachments(event)) return
               urlChips.absorbPaste(event, setDraft)
             }}
-            onBlur={() => setDraft(urlChips.absorbText(draft))}
+            onBlur={() => {
+              // 查看自己上传的附件不算失焦：不触发链接整理
+              if (!isAttachmentViewBlur()) setDraft(urlChips.absorbText(draft))
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()

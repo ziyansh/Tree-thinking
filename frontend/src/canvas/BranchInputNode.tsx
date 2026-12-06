@@ -20,6 +20,7 @@ import { WebSearchToggle } from './WebSearchToggle'
 import { UrlChips } from './UrlChips'
 import { composeWithUrls, mergeUrls, replaceUrl, splitUrls } from '../lib/urlChips'
 import { absorbUrlPaste } from '../lib/useUrlChips'
+import { isAttachmentViewBlur } from '../lib/attachmentView'
 
 /** 空链接列表：store 中未记录时复用，避免 selector 每次返回新数组 */
 const EMPTY_URLS: string[] = []
@@ -85,6 +86,8 @@ function BranchInputNodeInner({ data }: NodeProps<BranchInputFlowNode>) {
   const handleBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
     const next = event.relatedTarget as Node | null
     if (next && event.currentTarget.contains(next)) return
+    // 查看自己上传的附件会切到新标签：这次失去焦点不关闭输入条
+    if (isAttachmentViewBlur()) return
     // 焦点已离开容器：退出「聚焦输入」区段（是否保留输入条另按草稿判断）
     if (getFocusedInput() === data.inputId) setFocusedInput(null)
     // 失焦时把草稿中已写完整的链接转成胶囊
@@ -99,6 +102,8 @@ function BranchInputNodeInner({ data }: NodeProps<BranchInputFlowNode>) {
 
   useEffect(() => {
     const onWindowBlur = () => {
+      // 查看附件切到新标签同样会触发窗口失焦：保留输入条
+      if (isAttachmentViewBlur()) return
       if (draftRef.current.trim() || urlsRef.current.length > 0) return
       closeWithAnimation()
     }

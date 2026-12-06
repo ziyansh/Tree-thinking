@@ -228,6 +228,8 @@ type NodePatchBody = {
   x?: number
   y?: number
   pinned?: boolean
+  collapsed?: boolean
+  branchAbove?: boolean
   title?: string
   prompt?: string
   content?: string
@@ -258,6 +260,9 @@ function buildUndoPatch(node: NodeDTO, snapshot: NodeDTO): NodePatchBody | null 
   if (node.x !== snapshot.x) patch.x = snapshot.x
   if (node.y !== snapshot.y) patch.y = snapshot.y
   if (node.pinned !== snapshot.pinned) patch.pinned = snapshot.pinned
+  // 折叠状态与「整理分支到上方」开关
+  if (node.collapsed !== snapshot.collapsed) patch.collapsed = snapshot.collapsed
+  if (node.branchAbove !== snapshot.branchAbove) patch.branchAbove = snapshot.branchAbove
   // 标题（聊天卡片与笔记都复用 question）
   if (node.question !== snapshot.question) patch.title = snapshot.question
   if (node.prompt !== snapshot.prompt) patch.prompt = snapshot.prompt
@@ -396,6 +401,10 @@ interface GraphState {
   clearSelection: () => void
   /** 乐观切换固定状态，失败回滚 */
   togglePin: (nodeId: string) => Promise<void>
+  /** 乐观切换折叠状态（只保留标题），失败回滚 */
+  toggleCollapsed: (nodeId: string) => Promise<void>
+  /** 乐观切换「整理分支到上方」，失败回滚 */
+  toggleBranchAbove: (nodeId: string) => Promise<void>
   /** 批量删除选中的卡片（含未选中分支时二次确认） */
   deleteSelected: () => Promise<void>
   /** 提交问题：待输入节点写入问题，已有问答的节点新建子卡片；返回要生成回答的节点 id */
@@ -887,6 +896,42 @@ export const useGraphStore = create<GraphState>()((set, get) => {
         dropLastUndo(get().currentProjectId)
         patchNode(nodeId, (current) => ({ ...current, pinned: node.pinned }))
         window.alert('切换固定状态失败，请稍后重试')
+      }
+    },
+
+    toggleCollapsed: async (nodeId) => {
+      const node = get().nodes.find((item) => item.id === nodeId)?.data.node
+      if (!node) return
+      const collapsed = !node.collapsed
+      get().pushUndo(collapsed ? '折叠卡片' : '展开卡片')
+      // 先本地切换，保证卡片即时收缩 / 展开，失败再回滚
+      patchNode(nodeId, (current) => ({ ...current, collapsed }))
+      try {
+        const updated = await api.patchNode(nodeId, { collapsed })
+        patchNode(nodeId, (current) => ({ ...current, ...updated }))
+      } catch (err) {
+        console.warn('切换折叠状态失败', err)
+        dropLastUndo(get().currentProjectId)
+        patchNode(nodeId, (current) => ({ ...current, collapsed: node.collapsed }))
+        window.alert('切换折叠状态失败，请稍后重试')
+      }
+    },
+
+    toggleBranchAbove: async (nodeId) => {
+      const node = get().nodes.find((item) => item.id === nodeId)?.data.node
+      if (!node) return
+      const branchAbove = !node.branchAbove
+      get().pushUndo('整理分支到上方')
+      // 先本地切换，保证右键菜单勾选态即时响应，失败再回滚
+      patchNode(nodeId, (current) => ({ ...current, branchAbove }))
+      try {
+        const updated = await api.patchNode(nodeId, { branchAbove })
+        patchNode(nodeId, (current) => ({ ...current, ...updated }))
+      } catch (err) {
+        console.warn('切换分支整理方向失败', err)
+        dropLastUndo(get().currentProjectId)
+        patchNode(nodeId, (current) => ({ ...current, branchAbove: node.branchAbove }))
+        window.alert('切换分支整理方向失败，请稍后重试')
       }
     },
 

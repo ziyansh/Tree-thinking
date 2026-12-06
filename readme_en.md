@@ -244,6 +244,13 @@ Versioning: each conversation iteration bumps one minor version (0.1.x) unless a
 
 ### 0.3.16 — 2026-11-28
 - Improved: moved the GitHub entry in the Settings dialog from the bottom action bar to the bottom of the left tab column, shown as a GitHub icon plus label; clicking it still opens this project's open-source repository in a new tab.
+- Improved: redesigned the attachment UI in input boxes after the official DeepSeek demo. Images now show thumbnails and open the original in a new tab; other files use a colored file-type icon with the file name and an “ext size” caption; the remove button moved to the top-right corner and appears on hover.
+- Fixed: the thinking process is now rendered as Markdown, restoring heading, paragraph, list, code, and table spacing instead of a dense wall of text.
+- Improved: reduced the press scale of the thinking-process row from 0.96 to 0.98, so full-width buttons no longer visibly sink when clicked.
+- Fixed: viewing your own uploaded attachments is no longer treated as input blur. The custom-direction input stays expanded, branch input bars stay open, the prompt drawer stays in edit mode, and input URL cleanup is not triggered.
+- Added: a glassmorphism right-click menu for cards with “Collapse card / Expand card”. A collapsed card shows only one title line; the answer, attachments, toolbar, note-link dot, and suggestion arrows are hidden. Auto-layout uses the collapsed height instead of reserving space for the expanded card.
+- Added: a “Move branch above” checkbox in the context menu, highlighted with the accent color when checked. Auto-layout places that branch and its subtree above its parent's branch, stacking multiple checked branches upward. Both states persist and support undo.
+- Added: an “Auto layout” item to the context menu; right-clicking empty canvas, chat cards, notes, or suggestion arrows all offers it and runs auto-layout directly.
 - Version: bumped to 0.3.16.
 
 ### 0.3.15 — 2026-11-24

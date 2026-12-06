@@ -341,6 +341,11 @@ button:not(:disabled):active {
   transform: scale(0.96);
 }
 
+/* 全宽行按钮（如思考过程）：按压幅度减半，避免整行缩放显得夸张 */
+button.thinking-toggle:not(:disabled):active {
+  transform: scale(0.98);
+}
+
 /* 设置弹窗：遮罩淡入，面板从中心轻微抬升；关闭从当前值反向 */
 @keyframes overlay-in {
   from {
@@ -797,7 +802,8 @@ button:not(:disabled):active {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button:not(:disabled):active {
+  button:not(:disabled):active,
+  button.thinking-toggle:not(:disabled):active {
     transform: none;
   }
 

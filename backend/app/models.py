@@ -83,6 +83,10 @@ class ConversationNode(Base):
     suggestions_consumed: Mapped[bool] = mapped_column(Boolean, default=False)
     # 是否固定：固定后不能被直接拖起（元问题根节点默认固定）
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 是否折叠：折叠后卡片只显示标题，自动整理按折叠高度计算
+    collapsed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 自动整理时是否把该分支排到父卡片所在分支的上方
+    branch_above: Mapped[bool] = mapped_column(Boolean, default=False)
     # 节点类型：chat（问答卡片）/ note（笔记卡片，不参与连线与建议）
     node_type: Mapped[str] = mapped_column(String(16), default="chat")
     # 笔记卡片的独立宽高；聊天卡片为空，沿用全局卡片尺寸

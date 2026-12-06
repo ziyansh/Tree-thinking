@@ -27,6 +27,7 @@ function collectRects(
   size: { width: number; height: number },
   gap: number,
   fontScale = 1,
+  collapsedHeight = size.height,
 ): LayoutRect[] {
   const rects: LayoutRect[] = []
   // 子卡片数量与已消费建议与 ghosts.ts 共用同一份统计
@@ -41,7 +42,8 @@ function collectRects(
       x: position.x,
       y: position.y,
       width: size.width,
-      height: size.height,
+      // 折叠卡片只占标题高度，自动整理不为其预留展开后的空间
+      height: card.data.node.collapsed ? collapsedHeight : size.height,
     })
 
     // 猜你想问组从卡片右侧一个卡片间距处开始，纵向从卡片顶部向下堆叠
@@ -78,6 +80,7 @@ export function newCardOverlapsGhost(
   gap: number,
   newNodeId: string,
   fontScale = 1,
+  collapsedHeight = size.height,
 ): boolean {
   const newNode = cards.find((card) => card.id === newNodeId)
   if (!newNode) return false
@@ -89,7 +92,7 @@ export function newCardOverlapsGhost(
     x: newNode.position.x,
     y: newNode.position.y,
     width: size.width,
-    height: size.height,
+    height: newNode.data.node.collapsed ? collapsedHeight : size.height,
   }
 
   for (const card of cards) {
@@ -149,11 +152,10 @@ function resolveOverlaps(
   size: { width: number; height: number },
   gap: number,
   fontScale = 1,
+  collapsedHeight = size.height,
 ) {
-  const laneStep = size.height + gap
-
   for (let pass = 0; pass < 300; pass += 1) {
-    const rects = collectRects(positions, cards, size, gap, fontScale).sort(
+    const rects = collectRects(positions, cards, size, gap, fontScale, collapsedHeight).sort(
       (a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id),
     )
 
@@ -164,7 +166,10 @@ function resolveOverlaps(
         const lower = rects[j]
         if (lower.y >= upper.y + upper.height) break
         if (!intersects(upper, lower)) continue
-        pushSubtree(positions, cards, lower.id, laneStep)
+        // 按实际遮挡高度下推，折叠卡片的矮行不会被整张卡片高度撑开
+        const delta = upper.y + upper.height + gap - lower.y
+        if (delta <= 0) continue
+        pushSubtree(positions, cards, lower.id, delta)
         pushed = true
         break
       }
@@ -195,17 +200,19 @@ function childrenByParent(cards: GraphFlowNode[]): Map<string, GraphFlowNode[]> 
 /**
  * 自动整理：两种连接方式共用「主干同线 + 分支头按 lane 堆叠」的规则。
  *
- * - 第一子卡片为主干：放在父卡片正右方，与父卡片同一 y，主干链始终是一条水平直线。
- * - 第 2、3… 子卡片为分支头：
- *   - 直接分支：落在父卡片同 x 列的正下方；
- *   - 共用母线：落在父卡片右侧下一列，与主干子卡片同列，纵向错开；
- * - 分支头自己的第一子卡片再次成为该分支的主干，继续向右延伸。
+ * - 第一条未勾选「整理分支到上方」的子卡片为主干：放在父卡片正右方，与父卡片同一 y。
+ * - 其余子卡片为分支头：
+ *   - 勾选「整理分支到上方」的放在父卡片分支上方（负 lane，从近到远向上堆叠）；
+ *   - 未勾选的按创建顺序向下堆叠；
+ *   - 直接分支：落在父卡片同 x 列；共用母线：落在父卡片右侧下一列。
+ * - 每行 lane 的高度取该行最高的卡片，折叠卡片只占标题高度。
  */
 function lanePositions(
   cards: GraphFlowNode[],
   size: { width: number; height: number },
   connectionStyle: 'direct' | 'bus',
   gap: number,
+  collapsedHeight: number,
 ): LayoutPositions {
   const positions: LayoutPositions = new Map()
   const root = cards.find((card) => card.data.node.parentId === null)
@@ -213,34 +220,68 @@ function lanePositions(
 
   const groups = childrenByParent(cards)
   const stepX = size.width + gap
-  const laneStep = size.height + gap
   const baseX = root.position.x
   const baseY = root.position.y
+  const heightOf = (card: GraphFlowNode) =>
+    card.data.node.collapsed ? collapsedHeight : size.height
 
-  /** 递归摆放子树，返回该子树占用到的最大 lane */
-  const place = (card: GraphFlowNode, x: number, y: number, lane: number): number => {
-    positions.set(card.id, { x, y })
-    let maxLane = lane
+  const laneOf = new Map<string, number>()
+  const xOf = new Map<string, number>()
+  let minLane = 0
+  let maxLane = 0
+
+  /** 递归摆放子树：先放主干，再按勾选状态向上下分配 lane */
+  const place = (card: GraphFlowNode, x: number, lane: number) => {
+    laneOf.set(card.id, lane)
+    xOf.set(card.id, x)
 
     const children = groups.get(card.id) ?? []
-    // 第一子卡片永远是主干，即使它是通过分支功能创建的
-    const mainChild = children[0]
+    // 第一条未勾选上方的子卡片作为主干，勾选的卡片让出主干位置
+    const mainChild = children.find((child) => !child.data.node.branchAbove)
     if (mainChild) {
-      maxLane = Math.max(maxLane, place(mainChild, x + stepX, y, lane))
+      place(mainChild, x + stepX, lane)
     }
 
-    for (let index = 1; index < children.length; index += 1) {
-      const branch = children[index]
-      const branchLane = maxLane + 1
-      const branchY = baseY + branchLane * laneStep
+    for (const child of children) {
+      if (child === mainChild) continue
       const branchX = connectionStyle === 'direct' ? x : x + stepX
-      maxLane = Math.max(maxLane, place(branch, branchX, branchY, branchLane))
+      if (child.data.node.branchAbove) {
+        minLane -= 1
+        place(child, branchX, minLane)
+      } else {
+        maxLane += 1
+        place(child, branchX, maxLane)
+      }
     }
-
-    return maxLane
   }
 
-  place(root, baseX, baseY, 0)
+  place(root, baseX, 0)
+
+  // 每个 lane 的实际高度取该行最高卡片（折叠卡片只按标题高度参与）
+  const laneHeights = new Map<number, number>()
+  for (const card of cards) {
+    const lane = laneOf.get(card.id)
+    if (lane === undefined) continue
+    laneHeights.set(lane, Math.max(laneHeights.get(lane) ?? 0, heightOf(card)))
+  }
+
+  const laneY = new Map<number, number>()
+  laneY.set(0, baseY)
+  for (let lane = 1; lane <= maxLane; lane += 1) {
+    const prevY = laneY.get(lane - 1) ?? baseY
+    laneY.set(lane, prevY + (laneHeights.get(lane - 1) ?? size.height) + gap)
+  }
+  for (let lane = -1; lane >= minLane; lane -= 1) {
+    const belowY = laneY.get(lane + 1) ?? baseY
+    laneY.set(lane, belowY - (laneHeights.get(lane) ?? size.height) - gap)
+  }
+
+  for (const card of cards) {
+    const lane = laneOf.get(card.id)
+    const x = xOf.get(card.id)
+    if (lane === undefined || x === undefined) continue
+    positions.set(card.id, { x, y: laneY.get(lane) ?? baseY })
+  }
   return positions
 }
 
@@ -254,10 +295,11 @@ export function computeAutoLayout(
   connectionStyle: 'direct' | 'bus',
   gap: number,
   fontScale = 1,
+  collapsedHeight = size.height,
 ): LayoutPositions {
   const chatCards = chatCardsOf(cards)
-  const positions = lanePositions(chatCards, size, connectionStyle, gap)
-  resolveOverlaps(positions, chatCards, size, gap, fontScale)
+  const positions = lanePositions(chatCards, size, connectionStyle, gap, collapsedHeight)
+  resolveOverlaps(positions, chatCards, size, gap, fontScale, collapsedHeight)
   return positions
 }
 

@@ -166,6 +166,10 @@ export interface ApiClient {
       x?: number
       y?: number
       pinned?: boolean
+      /** 折叠卡片（只保留标题） */
+      collapsed?: boolean
+      /** 自动整理时是否把该分支排到父卡片所在分支上方 */
+      branchAbove?: boolean
       title?: string
       /** 用户原始提问（卡片顶部抽屉编辑后重新提交） */
       prompt?: string

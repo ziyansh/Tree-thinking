@@ -166,6 +166,16 @@ class NodeOut(CamelModel):
     suggestions_consumed: bool = False
     # 是否固定（元问题根节点默认固定）
     pinned: bool = False
+    # 是否折叠：折叠后卡片只显示标题
+    collapsed: bool = False
+    # 自动整理时是否把该分支排到父卡片所在分支的上方
+    branch_above: bool = False
+
+    @field_validator("collapsed", "branch_above", mode="before")
+    @classmethod
+    def _null_flag(cls, value: Any) -> Any:
+        """旧库补列后历史行为 NULL，按 False 处理。"""
+        return bool(value) if value is not None else False
     # 节点类型：chat（问答卡片）/ note（笔记卡片）
     node_type: str = "chat"
     # 笔记卡片的独立宽高；聊天卡片为空
@@ -245,6 +255,9 @@ class NodePatch(CamelModel):
     x: float | None = None
     y: float | None = None
     pinned: bool | None = None
+    # 折叠卡片（只保留标题）与「整理分支到上方」开关
+    collapsed: bool | None = None
+    branch_above: bool | None = None
     title: str | None = None
     # 用户原始提问（卡片顶部抽屉编辑后重新提交）
     prompt: str | None = None
@@ -313,6 +326,8 @@ class NodeRestoreItem(CamelModel):
     attachments: list[dict] = []
     suggestions_consumed: bool = False
     pinned: bool = False
+    collapsed: bool = False
+    branch_above: bool = False
     node_type: str = "chat"
     width: float | None = None
     height: float | None = None
@@ -489,6 +504,8 @@ class ImportNode(CamelModel):
     attachments: list[dict] = []
     suggestions_consumed: bool = False
     pinned: bool = False
+    collapsed: bool = False
+    branch_above: bool = False
     node_type: str = "chat"
     width: float | None = None
     height: float | None = None

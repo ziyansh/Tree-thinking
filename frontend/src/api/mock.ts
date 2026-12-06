@@ -86,6 +86,8 @@ function makeRoot(projectId: string): NodeDTO {
     webToolUsed: false,
     // 元卡片默认固定，与后端一致
     pinned: true,
+    collapsed: false,
+    branchAbove: false,
     nodeType: 'chat',
     width: null,
     height: null,
@@ -335,6 +337,8 @@ function makeNode(init: Partial<NodeDTO> & { projectId: string; parentId: string
     attachments: init.attachments ?? [],
     webToolUsed: init.webToolUsed ?? false,
     pinned: init.pinned ?? false,
+    collapsed: init.collapsed ?? false,
+    branchAbove: init.branchAbove ?? false,
     nodeType: init.nodeType ?? 'chat',
     width: init.width ?? null,
     height: init.height ?? null,
@@ -696,6 +700,8 @@ export const mockApi: ApiClient = {
     if (patch.x !== undefined) node.x = patch.x
     if (patch.y !== undefined) node.y = patch.y
     if (patch.pinned !== undefined) node.pinned = patch.pinned
+    if (patch.collapsed !== undefined) node.collapsed = patch.collapsed
+    if (patch.branchAbove !== undefined) node.branchAbove = patch.branchAbove
     if (patch.title !== undefined) {
       node.question = patch.title
       // 用户手动编辑标题后标记，重新提交提问时不再自动覆盖

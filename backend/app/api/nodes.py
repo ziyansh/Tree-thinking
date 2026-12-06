@@ -163,6 +163,10 @@ def patch_node(
         node.y = payload.y
     if payload.pinned is not None:
         node.pinned = payload.pinned
+    if payload.collapsed is not None:
+        node.collapsed = payload.collapsed
+    if payload.branch_above is not None:
+        node.branch_above = payload.branch_above
     # title 优先：同时提交 title 与 prompt 时以 title 为准
     if payload.title is not None:
         node.question = payload.title

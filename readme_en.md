@@ -1,6 +1,6 @@
 # Tree Thinking — Branching Chat Canvas
 
-> Current version: **0.3.15** | [中文说明](readme.md)
+> Current version: **0.3.16** | [中文说明](readme.md)
 >
 > **WIP**: this project is still under active development; features and UI may change at any time and do not represent final quality.
 >
@@ -242,12 +242,21 @@ You may use, modify, and distribute the project, including commercially, provide
 
 Versioning: each conversation iteration bumps one minor version (0.1.x) unless a specific target version is requested.
 
+### 0.3.16 — 2026-11-28
+- Improved: moved the GitHub entry in the Settings dialog from the bottom action bar to the bottom of the left tab column, shown as a GitHub icon plus label; clicking it still opens this project's open-source repository in a new tab.
+- Improved: redesigned the attachment UI in input boxes after the official DeepSeek demo. Images now show thumbnails and open the original in a new tab; other files use a colored file-type icon with the file name and an “ext size” caption; the remove button moved to the top-right corner and appears on hover.
+- Fixed: the thinking process is now rendered as Markdown, restoring heading, paragraph, list, code, and table spacing instead of a dense wall of text.
+- Improved: reduced the press scale of the thinking-process row from 0.96 to 0.98, so full-width buttons no longer visibly sink when clicked.
+- Fixed: viewing your own uploaded attachments is no longer treated as input blur. The custom-direction input stays expanded, branch input bars stay open, the prompt drawer stays in edit mode, and input URL cleanup is not triggered.
+- Added: a glassmorphism right-click menu for cards with “Collapse card / Expand card”. A collapsed card shows only one title line; the answer, attachments, toolbar, note-link dot, and suggestion arrows are hidden. Auto-layout uses the collapsed height instead of reserving space for the expanded card.
+- Added: a “Move branch above” checkbox in the context menu, highlighted with the accent color when checked. Auto-layout places that branch and its subtree above its parent's branch, stacking multiple checked branches upward. Both states persist and support undo.
+- Added: an “Auto layout” item to the context menu; right-clicking empty canvas, chat cards, notes, or suggestion arrows all offers it and runs auto-layout directly.
+- Version: bumped to 0.3.16.
+
 ### 0.3.15 — 2026-11-24
-- Added: a GitHub button in the bottom-left corner of the Settings dialog; clicking it opens this project's open-source repository at <https://github.com/ziyansh/Tree-thinking> in a new tab.
-- Added: a compatibility notice when accessed from macOS or a mobile device, recommending Windows; in Linux local mode it reports that Linux local mode has not been tested. In server mode the notice appears after the "work in progress" notice and is shown once per browser.
-- Added: switches and copy for the startup notices are centralized in `frontend/src/lib/notices.ts`, so the work-in-progress notice and the compatibility notice can be enabled or disabled together.
 - Fixed: the font-size setting did not apply to the "You may want to ask" suggestion cards. Their label, text, chevron, and whole box now scale with the font-size ratio, matching the custom-direction input; the custom-direction box also scales its width, min-height, padding, and input line height in both collapsed and expanded states, so larger fonts are no longer cramped or clipped.
 - Fixed: suggestion stacking, ghost-group footprint, edge avoidance, and auto-layout now use the same font scale, so suggestion cards no longer overlap at larger font sizes.
+- Added: a GitHub button in the bottom-left corner of the Settings dialog; clicking it opens this project's open-source repository at <https://github.com/ziyansh/Tree-thinking> in a new tab.
 - Version: bumped to 0.3.15.
 
 ### 0.3.14 — 2026-11-23

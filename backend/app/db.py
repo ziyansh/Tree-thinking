@@ -60,6 +60,9 @@ _EXTRA_COLUMNS = {
         "title_custom": "BOOLEAN NOT NULL DEFAULT 0",
         # 本次回答是否使用过服务端联网工具（旧库补列）
         "web_tool_used": "BOOLEAN NOT NULL DEFAULT 0",
+        # 卡片折叠与分支置顶整理（旧库补列）
+        "collapsed": "BOOLEAN NOT NULL DEFAULT 0",
+        "branch_above": "BOOLEAN NOT NULL DEFAULT 0",
     },
     "app_settings": {
         # 服务商与 OpenAI 独立配置（旧库补列）

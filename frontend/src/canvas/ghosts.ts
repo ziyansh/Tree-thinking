@@ -77,6 +77,8 @@ export function showsGhostGroup(
   node: GraphFlowNode['data']['node'],
   hasChildren: boolean,
 ): boolean {
+  // 折叠卡片只保留标题，不再显示建议箭头与自定义方向输入
+  if (node.collapsed) return false
   if (node.nodeType !== 'chat' || node.status !== 'done') return false
   const showSuggestions = !node.suggestionsConsumed && node.suggestions.length > 0
   return !(hasChildren && !showSuggestions)
@@ -195,6 +197,7 @@ export function buildBranchInputNodes(
   cards: GraphFlowNode[],
   cardSize: { width: number; height: number },
   cardGap: number,
+  collapsedHeight = cardSize.height,
 ): BranchInputFlowNode[] {
   const nodes: BranchInputFlowNode[] = []
   /** 每个父卡片已排入的输入条数量，用于计算堆叠序号 */
@@ -210,7 +213,12 @@ export function buildBranchInputNodes(
       type: 'branch-input',
       position: {
         x: parent.position.x,
-        y: parent.position.y + cardSize.height + cardGap + index * BRANCH_INPUT_GAP,
+        // 折叠卡片只占标题高度，分支输入条紧跟折叠后的底边
+        y:
+          parent.position.y +
+          (parent.data.node.collapsed ? collapsedHeight : cardSize.height) +
+          cardGap +
+          index * BRANCH_INPUT_GAP,
       },
       data: { inputId: input.id, parentId: input.parentId },
       // zIndex 由 Canvas 的动态层级分配器统一设置（分支输入条区段最高）

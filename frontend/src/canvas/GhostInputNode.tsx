@@ -17,6 +17,7 @@ import { bumpUiLayer, getFocusedInput, setFocusedInput } from '../lib/uiLayers'
 import { UrlChips } from './UrlChips'
 import { composeWithUrls, mergeUrls, replaceUrl, splitUrls } from '../lib/urlChips'
 import { absorbUrlPaste } from '../lib/useUrlChips'
+import { isAttachmentViewBlur } from '../lib/attachmentView'
 
 /** 空链接列表：store 中未记录时复用，避免 selector 每次返回新数组 */
 const EMPTY_URLS: string[] = []
@@ -70,6 +71,8 @@ function GhostInputNodeInner({
   const handleBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
     const next = event.relatedTarget as Node | null
     if (next && event.currentTarget.contains(next)) return
+    // 查看自己上传的附件会切到新标签：这次失去焦点不收起输入框
+    if (isAttachmentViewBlur()) return
     // 失焦时把草稿中已写完整的链接转成胶囊
     const result = splitUrls(draft)
     if (result.urls.length > 0) {

@@ -70,6 +70,10 @@ export interface NodeDTO {
   titleCustom: boolean
   /** 是否固定：固定卡片不能被直接拖动（元卡片默认固定） */
   pinned: boolean
+  /** 是否折叠：折叠后卡片只显示标题，自动整理按折叠高度计算 */
+  collapsed: boolean
+  /** 自动整理时是否把该分支排到父卡片所在分支的上方 */
+  branchAbove: boolean
   /** 节点类型：chat 问答卡片 / note 笔记卡片 */
   nodeType: 'chat' | 'note'
   /** 笔记卡片的独立宽度；问答卡片为空，使用全局卡片宽度 */

@@ -1,6 +1,6 @@
 # 树状对话画布（Tree Thinking）
 
-> 当前版本：**0.3.16** ｜ [English README](readme_en.md)
+> 当前版本：**0.4.0** ｜ [English README](readme_en.md)
 >
 > **WIP**：本项目仍在开发中，功能与界面可能随时调整，不代表最终品质。
 >
@@ -20,12 +20,34 @@
 
 完整功能与行为细节见 [docs/features.md](docs/features.md)。
 
-## 快速开始
+## 下载安装
 
+普通用户不需要安装 Python 或 Node.js，直接下载打包好的 Windows 桌面应用即可。
+
+**支持平台**：Windows 10/11 x64。下载地址：[GitHub Releases](https://github.com/ziyansh/Tree-thinking/releases/latest)。
+
+安装包与便携版任选其一：
+
+| 版本 | 安装方式 | 数据目录 | 卸载 |
+| --- | --- | --- | --- |
+| 安装版 `TreeThinking-<版本>-x64.msi` | 双击 MSI，按向导选择安装目录，默认按当前用户安装 | `%APPDATA%\TreeThinking` | 在 Windows「应用和功能」中卸载，默认保留用户数据 |
+| 便携版 `TreeThinking-<版本>-x64-portable.exe` | 免安装，双击即用 | 优先 `<exe 所在目录>\data`，不可写时回落 `%APPDATA%\TreeThinking` | 直接删除可执行文件，数据按上述位置手动清理 |
+
+首次启动后，打开左下角「设置」填写 API Key 并保存即可开始使用。
+
+> **SmartScreen 提示**：当前版本未做代码签名，Windows 可能提示「已保护你的电脑」。点击「更多信息 → 仍要运行」即可。
+
+### 从旧版本迁移数据
+
+桌面 App 不会自动迁移旧的 `backend/data`。需要保留旧画布时，先完全退出 App，再把旧目录中的 `app.db`、`uploads/`、`saves/` 复制到 `%APPDATA%\TreeThinking`（便携版为 `<exe 所在目录>\data`），然后重新启动。详见 [开发文档](docs/development.md)。
+
+## 从源码运行（开发 / 调试）
+
+普通用户请使用上一节的安装包或便携版。以下步骤面向从源码运行、开发与调试，需要自行准备 Python 与 Node.js。
 
 ### 安装前置依赖
 
-运行本项目需要三样东西，缺一不可：
+从源码运行需要三样东西，缺一不可：
 
 | 依赖 | 版本要求 | 用途 | 下载地址 |
 | --- | --- | --- | --- |
@@ -63,7 +85,7 @@ cd Tree-thinking
 
 ### 服务器部署
 
-需要部署到服务器供多人使用？先按上一节克隆代码，再阅读[服务器部署指南](docs/deploy.md)。文档包含服务器依赖安装、环境变量、systemd、Nginx、HTTPS、备份与升级步骤。
+需要部署到服务器供多人使用？先按上一节克隆代码，再阅读[服务器部署指南](server/deploy.md)。文档包含服务器依赖安装、环境变量、systemd、Nginx、HTTPS、备份与升级步骤。
 
 ### Windows
 
@@ -131,7 +153,7 @@ npm install
 npm run dev
 ```
 
-打开 `http://localhost:5173`。服务器部署请按 [docs/deploy.md](docs/deploy.md) 操作。
+打开 `http://localhost:5173`。服务器部署请按 [server/deploy.md](server/deploy.md) 操作。
 
 ### 从源码部署
 
@@ -141,7 +163,49 @@ npm run dev
 2. 前端执行 `npm run build`，把生成的 `frontend/dist` 交给 Nginx 或其它静态服务器托管；
 3. 把 `/api` 反向代理到后端端口，并配置 HTTPS。
 
-完整步骤、环境变量、Nginx 配置、备份与升级流程见[服务器部署指南](docs/deploy.md)。
+完整步骤、环境变量、Nginx 配置、备份与升级流程见[服务器部署指南](server/deploy.md)。
+
+## 构建桌面安装包（MSI / 便携版）
+
+普通用户不需要看这一节。只有在修改代码后重新生成 Windows 安装包时才需要。
+
+前置条件：已创建 `backend/.venv`，并已安装 `frontend/` 与 `desktop/` 的 npm 依赖。
+
+在仓库根目录执行：
+
+```powershell
+# 一键：前端 build → 后端 PyInstaller → MSI + 便携版
+.\scripts\build-desktop.ps1
+
+# 跳过已完成的前端 / 后端
+.\scripts\build-desktop.ps1 -SkipFrontend
+.\scripts\build-desktop.ps1 -SkipBackend
+```
+
+产物：
+
+| 路径 | 说明 |
+| --- | --- |
+| `frontend/dist/` | 前端静态文件 |
+| `backend/dist/tree-thinking-backend/` | Python sidecar（onedir） |
+| `desktop/release/TreeThinking-<版本>-x64.msi` | MSI 安装包 |
+| `desktop/release/TreeThinking-<版本>-x64-portable.exe` | 便携版 |
+| `desktop/release/SHA256SUMS.txt` | 运行检查脚本后生成 |
+
+只重新打 MSI / 便携版（需已有前端与后端产物）：
+
+```powershell
+cd desktop
+npm run dist
+```
+
+构建后检查并生成 SHA256：
+
+```powershell
+.\scripts\check-desktop-release.ps1
+```
+
+> 首次构建 MSI 时 electron-builder 会自动下载 WiX 4，需要网络。如果 Electron 或 WiX 下载超时，可设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 与 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` 后重试。当前版本未做代码签名，MSI 安装时 Windows 仍可能提示未知发布者。
 
 ## 使用指南
 
@@ -162,6 +226,8 @@ npm run dev
 
 ## 常见问题
 
+以下问题主要针对从源码运行；桌面安装版 / 便携版的数据目录见「下载安装」。
+
 **卡片提示「未配置 API Key」怎么办？**
 
 打开左下角「设置」填写 Key 并保存，无需重启。
@@ -172,7 +238,13 @@ npm run dev
 
 **想清空全部数据怎么办？**
 
-停止后端，删除 `backend/data/app.db`，再重新启动。
+按运行方式处理：
+
+- 桌面安装版：退出 App，删除 `%APPDATA%\TreeThinking` 下的 `app.db`、`uploads/`、`saves/`（或直接删除整个目录）；
+- 桌面便携版：退出 App，删除 `<exe 所在目录>\data` 下的 `app.db`、`uploads/`、`saves/`（或直接删除整个目录）；
+- 从源码运行：停止后端，删除 `backend/data/app.db`，并按需清理 `uploads/`、`saves/`。
+
+重新启动后会创建空数据。
 
 **回答很慢或没有思考过程怎么办？**
 
@@ -207,23 +279,40 @@ Tree_thinking/
 ├─ LICENSE / NOTICE           # Apache 2.0 许可与版权、商标声明
 ├─ docs/
 │  ├─ features.md / features_en.md   # 功能详解
-│  ├─ deploy.md / deploy_en.md       # 服务器部署指南
 │  └─ development.md                 # 开发约定
+├─ server/                    # 服务器模式独有：部署资产（仍需手动部署）
+│  ├─ readme.md / readme_cn.md       # 英文 / 中文 server 说明
+│  ├─ deploy.md / deploy_en.md       # 服务器部署指南
+│  ├─ .env.example                   # server 环境变量模板
+│  ├─ systemd/tree-thinking.service
+│  └─ nginx/tree-thinking.conf
+├─ old/                       # 历史/未使用文件归档（不入库）
+├─ desktop/                   # Electron 桌面壳
+│  ├─ main.cjs                # 主进程：拉起 sidecar、窗口、外链、退出
+│  ├─ preload.cjs
+│  ├─ package.json            # electron-builder 配置（MSI 安装包 + 便携版）
+│  └─ release/                # 打包产物（不入库）：安装包、便携版、win-unpacked
+├─ scripts/                   # 构建脚本
+│  ├─ build-desktop.ps1       # 一键构建前端 + 后端 + 安装包
+│  ├─ build-backend.ps1       # 单独构建 Python sidecar
+│  └─ check-desktop-release.ps1  # 产物扫描与 SHA256
 ├─ backend/
 │  ├─ .venv/                  # 独立虚拟环境（不入库）
 │  ├─ requirements.txt
 │  ├─ app/
 │  │  ├─ main.py              # FastAPI 入口
 │  │  ├─ db.py, models.py, schemas.py, config.py
-│  │  ├─ api/                 # auth / projects / nodes / links / attachments / models / settings / search
-│  │  └─ services/            # auth / llm / context / attachments / citations / suggestions / search / naming / settings / graph / urls
+│  │  ├─ api/                 # projects / nodes / links / attachments / models / settings / search
+│  │  ├─ server/              # server 独有：auth API、会话、账号请求模型
+│  │  └─ services/            # auth 门面 / llm / context / attachments / citations / suggestions / search / naming / settings / graph / urls
 │  └─ tests/                  # pytest 单元与接口测试
 └─ frontend/
    ├─ vite.config.ts          # 5173 + /api 代理
    └─ src/
       ├─ api/                 # client / sse / mock / types
       ├─ canvas/              # Canvas / CardNode / 附件 / 笔记连线 / 布局
-      ├─ components/          # Sidebar / SettingsDialog / AuthPage
+      ├─ components/          # Sidebar / SettingsDialog
+      ├─ server/              # server 独有：AuthPage 登录/注册页
       ├─ lib/                 # escapeStack / theme / time / urlChips 等工具
       ├─ store/               # Zustand 图状态
       └─ styles/theme.css     # 主题令牌（浅色/深色）
@@ -240,6 +329,15 @@ Tree_thinking/
 你可以自由使用、修改与分发本项目（包括商用），但需要保留版权与许可声明，并在分发时附带 [NOTICE](NOTICE) 中的声明。Apache 2.0 只授予源代码许可，不授予「Tree-thinking」名称的商标许可；未经书面许可，不得用该名称暗示官方认可或关联。
 
 ## 更新日志（Changelog）
+
+### 0.4.0 — 2026-12-07
+- 新增：Windows 桌面 App。基于 Electron + Python sidecar 打包，提供 MSI 安装版与便携版；普通用户无需安装 Python 或 Node.js，双击即可使用。
+- 新增：桌面 App 使用独立用户数据目录。安装版写入 `%APPDATA%\TreeThinking`，便携版优先写入 `<exe 所在目录>\data`（不可写时回落 AppData）；支持单实例、关闭窗口停止后端、外部链接交给系统浏览器、导出弹出保存对话框。
+- 优化：整理仓库目录。把 exe 不再使用且无引用的文件归档到 `old/`（`frontend/README.md`、`docs/Animation.md`），删除临时数据库 `temp_migrate.db`，并把 `old/` 加入 `.gitignore`。
+- 优化：拆分 server 模式独有内容。服务器部署文档、环境变量模板、systemd 与 Nginx 模板收拢到 `server/`；server 独有后端代码移入 `backend/app/server/`，登录/注册页移入 `frontend/src/server/`；本地与服务器模式继续共用同一套运行时代码。
+- 说明：服务器模式仍需手动部署（Python venv + systemd + Nginx + HTTPS），没有一键安装包；本地模式与桌面 App 的 `/api/auth/session` 行为保持不变。
+- 文档：README 增加桌面安装包构建方法（MSI / 便携版），并同步更新目录结构、部署链接与 server 代码边界说明。
+- 版本：升级至 0.4.0。
 
 ### 0.3.16 — 2026-12-06
 - 优化：设置弹窗的 GitHub 入口从左下角底部操作区移到左侧选项卡栏底部，改为「GitHub 图标 + 文字」链接，点击仍在新标签打开本项目的开源仓库。

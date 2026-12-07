@@ -15,6 +15,10 @@ backend/.env
 node_modules/
 dist/
 
+# Python 打包中间产物与 sidecar 产物
+backend/build/
+backend/dist/
+
 # 日志与操作系统文件
 *.log
 .runtime/
@@ -60,3 +64,6 @@ Reference_Doc/
 
 #temp_migrate.db
 temp_migrate.db
+
+# 历史/未使用文件归档
+old/

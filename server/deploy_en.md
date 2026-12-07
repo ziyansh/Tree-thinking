@@ -2,6 +2,8 @@
 
 This guide explains how to deploy Tree Thinking to a Linux server for multi-user online use. Examples assume Ubuntu 22.04 / Debian 12, a repository at `/opt/tree-thinking`, a service user named `tree`, and the domain `tree.example.com` — replace them with your own values.
 
+> This file lives in the repository's `server/` directory and only covers server deployment; runtime code stays in `backend/` and `frontend/` (server-only code is in `backend/app/server/` and `frontend/src/server/`). The systemd and Nginx templates are `systemd/tree-thinking.service` and `nginx/tree-thinking.conf`.
+
 ## 1. Deployment Modes: Local vs. Server
 
 | Mode | Configuration | Use case | Accounts |
@@ -53,7 +55,7 @@ sudo -u tree /opt/tree-thinking/backend/.venv/bin/pip install -r /opt/tree-think
 
 ### 3.2 Environment Variables
 
-The configuration file is `backend/.env`; set mode `600` and owner `tree`. systemd reads it through `EnvironmentFile`, so do not use `export` or quotes inside it.
+The configuration file is `backend/.env`; set mode `600` and owner `tree`. systemd reads it through `EnvironmentFile`, so do not use `export` or quotes inside it. You can also start from the `.env.example` in this directory.
 
 ```bash
 # Generate a strong random secret (AUTH_SECRET is required)
@@ -99,25 +101,10 @@ sudo chmod 600 /opt/tree-thinking/backend/.env
 
 ### 3.3 systemd Service
 
-Create `/etc/systemd/system/tree-thinking.service`:
+Use the `systemd/tree-thinking.service` template (same parameters as this guide):
 
-```ini
-[Unit]
-Description=Tree Thinking backend
-After=network.target
-
-[Service]
-Type=simple
-User=tree
-Group=tree
-WorkingDirectory=/opt/tree-thinking/backend
-EnvironmentFile=/opt/tree-thinking/backend/.env
-ExecStart=/opt/tree-thinking/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
+```bash
+sudo cp /opt/tree-thinking/server/systemd/tree-thinking.service /etc/systemd/system/tree-thinking.service
 ```
 
 ```bash
@@ -141,45 +128,10 @@ The output is `frontend/dist` (static files served directly by Nginx). Build it 
 
 ## 5. Nginx Reverse Proxy
 
-Create `/etc/nginx/sites-available/tree-thinking`:
+Use the `nginx/tree-thinking.conf` template:
 
-```nginx
-server {
-    listen 80;
-    server_name tree.example.com;
-
-    root /opt/tree-thinking/frontend/dist;
-    index index.html;
-
-    # Maximum attachment upload size
-    client_max_body_size 25m;
-
-    # Single-page app: fall back to index.html when a file is missing
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # Backend API
-    location /api/ {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # Streaming (SSE) answers must not be buffered
-        proxy_buffering off;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
-    }
-
-    # Health check
-    location = /health {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
+```bash
+sudo cp /opt/tree-thinking/server/nginx/tree-thinking.conf /etc/nginx/sites-available/tree-thinking
 ```
 
 Enable the site and reload:

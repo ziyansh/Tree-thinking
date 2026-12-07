@@ -2,6 +2,8 @@
 
 本文说明如何把「树状对话画布」部署到一台 Linux 服务器，供多人在线使用。文中以 Ubuntu 22.04 / Debian 12 为例，示例路径假定仓库位于 `/opt/tree-thinking`、服务运行用户为 `tree`、域名为 `tree.example.com`，请按实际情况替换。
 
+> 本文件位于仓库的 `server/` 目录，只描述服务器部署；运行时代码仍在 `backend/` 与 `frontend/`（server 独有代码分别在 `backend/app/server/` 与 `frontend/src/server/`）。systemd 与 Nginx 模板分别见 `systemd/tree-thinking.service` 与 `nginx/tree-thinking.conf`。
+
 ## 1. 部署形态：本地与服务器
 
 | 模式 | 配置 | 适用场景 | 账号 |
@@ -53,7 +55,7 @@ sudo -u tree /opt/tree-thinking/backend/.venv/bin/pip install -r /opt/tree-think
 
 ### 3.2 环境变量
 
-配置文件为 `backend/.env`，权限建议 `600` 且属主为 `tree`。启动时由 systemd 通过 `EnvironmentFile` 读取，不要在这里写 `export` 或引号。
+配置文件为 `backend/.env`，权限建议 `600` 且属主为 `tree`。启动时由 systemd 通过 `EnvironmentFile` 读取，不要在这里写 `export` 或引号。也可以直接复制本目录的 `.env.example` 作为起点。
 
 ```bash
 # 生成强随机密钥（AUTH_SECRET 必填）
@@ -99,25 +101,10 @@ sudo chmod 600 /opt/tree-thinking/backend/.env
 
 ### 3.3 systemd 服务
 
-新建 `/etc/systemd/system/tree-thinking.service`：
+使用 `systemd/tree-thinking.service` 模板（参数与本文一致）：
 
-```ini
-[Unit]
-Description=Tree Thinking backend
-After=network.target
-
-[Service]
-Type=simple
-User=tree
-Group=tree
-WorkingDirectory=/opt/tree-thinking/backend
-EnvironmentFile=/opt/tree-thinking/backend/.env
-ExecStart=/opt/tree-thinking/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
+```bash
+sudo cp /opt/tree-thinking/server/systemd/tree-thinking.service /etc/systemd/system/tree-thinking.service
 ```
 
 ```bash
@@ -141,45 +128,10 @@ sudo -u tree npm run build
 
 ## 5. Nginx 反向代理
 
-新建 `/etc/nginx/sites-available/tree-thinking`：
+使用 `nginx/tree-thinking.conf` 模板：
 
-```nginx
-server {
-    listen 80;
-    server_name tree.example.com;
-
-    root /opt/tree-thinking/frontend/dist;
-    index index.html;
-
-    # 附件上传大小上限
-    client_max_body_size 25m;
-
-    # 前端单页应用：找不到文件时回退到 index.html
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # 后端 API
-    location /api/ {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # SSE 流式回答不应被缓冲
-        proxy_buffering off;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
-    }
-
-    # 健康检查
-    location = /health {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
+```bash
+sudo cp /opt/tree-thinking/server/nginx/tree-thinking.conf /etc/nginx/sites-available/tree-thinking
 ```
 
 启用站点并重载：

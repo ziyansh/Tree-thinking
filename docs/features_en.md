@@ -1,6 +1,6 @@
 # Feature Reference
 
-This document supplements the [README](../readme_en.md) with the complete list of current features and behaviors. For deployment, see [deploy_en.md](deploy_en.md); for development conventions, see [development.md](development.md).
+This document supplements the [README](../readme_en.md) with the complete list of current features and behaviors. For deployment, see [../server/deploy_en.md](../server/deploy_en.md); for development conventions, see [development.md](development.md).
 
 ## Canvas
 
@@ -80,7 +80,7 @@ This document supplements the [README](../readme_en.md) with the complete list o
 - **Key protection**: model keys are encrypted at rest in the backend database; the API returns only masked values (e.g. `sk-••••7890`) and never writes them to browser storage.
 - **Persistence**: canvases, nodes, positions, viewport, notes, and links are stored in SQLite and restored after refresh.
 - **Export and import**: a canvas can be exported as JSON and imported again, including nodes, viewport, and note links.
-- **Data egress boundaries**: answering, web search, and document parsing send the current branch's Q&A and selected attachments to the active provider; other accounts' data and unselected providers' keys and configuration are never sent. See “Outbound network and data egress” in [deploy_en.md](deploy_en.md) for the full list.
+- **Data egress boundaries**: answering, web search, and document parsing send the current branch's Q&A and selected attachments to the active provider; other accounts' data and unselected providers' keys and configuration are never sent. See “Outbound network and data egress” in [../server/deploy_en.md](../server/deploy_en.md) for the full list.
 
 ## Shortcuts
 

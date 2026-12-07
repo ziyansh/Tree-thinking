@@ -48,6 +48,8 @@ ARK_API_KEY: str = os.getenv("ARK_API_KEY", "")
 ARK_BASE_URL: str = os.getenv("ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3")
 ARK_MODEL: str = os.getenv("ARK_MODEL", "doubao-seed-2-1-pro-260915")
 
+# 桌面模式：同源托管前端静态文件（打包后的 frontend/dist）
+SERVE_FRONTEND: bool = _read_bool("SERVE_FRONTEND", False)
 # 是否开启思考模式；关闭时不向模型发送 thinking 参数
 THINKING_ENABLED: bool = _read_bool("THINKING_ENABLED", True)
 # 每个节点生成的候选方向数量
@@ -69,22 +71,47 @@ ALLOWED_ORIGINS: list[str] = [
 ]
 
 
-def _resolve_db_path(raw: str) -> Path:
-    """把 DB_PATH 解析为绝对路径：相对路径按仓库根目录解析，兼容 Windows 路径。"""
+def _resolve_path(raw: str, base_dir: Path) -> Path:
+    """把路径文本解析为绝对路径：相对路径按 base_dir 解析，兼容 Windows 路径。"""
     path = Path(raw).expanduser()
     if not path.is_absolute():
-        path = REPO_DIR / path
+        path = base_dir / path
     return path
 
 
-# SQLite 数据库文件路径；默认 backend/data/app.db
-DB_PATH: Path = _resolve_db_path(os.getenv("DB_PATH", "") or "backend/data/app.db")
+# 桌面运行时数据目录；为空时沿用仓库内的 backend/data（开发与服务器模式）
+_raw_data_dir = (os.getenv("TREE_THINKING_DATA_DIR", "") or "").strip()
+DATA_DIR: Path | None = (
+    _resolve_path(_raw_data_dir, REPO_DIR) if _raw_data_dir else None
+)
+
+
+def _resolve_data_path(raw: str, default_name: str) -> Path:
+    """解析数据文件路径：显式值优先；未配置时落在 data 目录里。
+
+    有 DATA_DIR 时默认值放在 DATA_DIR 下，相对显式路径也按 DATA_DIR 解析；
+    没有 DATA_DIR 时保持原有行为，默认值位于 backend/data，相对路径按仓库根解析。
+    """
+    raw = (raw or "").strip()
+    if raw:
+        base = DATA_DIR if DATA_DIR is not None else REPO_DIR
+        return _resolve_path(raw, base)
+    if DATA_DIR is not None:
+        return DATA_DIR / default_name
+    return REPO_DIR / "backend" / "data" / default_name
+
+
+# 静态前端目录；默认仓库内 frontend/dist，相对路径按仓库根解析
+STATIC_DIR: Path = _resolve_path(
+    (os.getenv("STATIC_DIR", "") or "").strip() or "frontend/dist", REPO_DIR
+)
+
+# SQLite 数据库文件路径；默认 backend/data/app.db（桌面模式下默认 <data_dir>/app.db）
+DB_PATH: Path = _resolve_data_path(os.getenv("DB_PATH", ""), "app.db")
 # 数据目录必须存在，否则 SQLite 无法创建数据库
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-# 附件存放目录；默认 backend/data/uploads，同样支持相对路径
-UPLOAD_DIR: Path = _resolve_db_path(
-    os.getenv("UPLOAD_DIR", "") or "backend/data/uploads"
-)
+# 附件存放目录；默认 backend/data/uploads（桌面模式下默认 <data_dir>/uploads）
+UPLOAD_DIR: Path = _resolve_data_path(os.getenv("UPLOAD_DIR", ""), "uploads")
 # 上传目录必须存在，否则保存附件时会失败
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

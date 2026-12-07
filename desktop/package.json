@@ -1,0 +1,71 @@
+{
+  "name": "tree-thinking-desktop",
+  "productName": "Tree Thinking",
+  "version": "0.4.0",
+  "description": "Tree Thinking — branching chat canvas",
+  "author": "ziyansh",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win msi portable --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.ziyansh.treethinking",
+    "productName": "Tree Thinking",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend/dist"
+      },
+      {
+        "from": "../backend/dist/tree-thinking-backend",
+        "to": "backend"
+      }
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "msi",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Tree Thinking",
+      "runAfterFinish": true,
+      "artifactName": "TreeThinking-${version}-x64.${ext}"
+    },
+    "portable": {
+      "artifactName": "TreeThinking-${version}-x64-portable.${ext}"
+    }
+  }
+}

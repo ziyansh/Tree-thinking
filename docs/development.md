@@ -243,6 +243,145 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 - **浏览器缓存**：前端不得把 Key 或敏感设置写入 `localStorage` / `sessionStorage`；目前仅「已看过开发中提示」标记使用 `localStorage`，Mock 模式在 `sessionStorage` 中只保存脱敏 Key。
 - **数据外发**：仅在回答、联网搜索、文档解析时向当前服务商发送「根 → 当前节点」上下文与所选附件；不得发送其他账号数据、未选中服务商的 Key 与配置。新增任何外部请求都必须按此边界审查。
 
+### server 代码边界
+
+- 服务器独有部署资产在 `server/`：`deploy.md` / `deploy_en.md`、`.env.example`、`systemd/`、`nginx/`；仍需手动部署。
+- 服务器独有后端代码在 `backend/app/server/`：`auth_api.py`（注册/登录/登出/会话）、`session.py`（密码哈希与签名 Cookie）、`schemas.py`（`AuthCredentials`）。
+- `backend/app/services/auth.py` 是共享门面，只保留 `is_server_mode`、`require_user` 与 API Key 加解密；local 模式不加载 server 会话实现。
+- 服务器独有前端登录页在 `frontend/src/server/AuthPage.tsx`；`frontend/src/api/client.ts` 的 `getSession/register/login/logout/checkUsername` 仍放在共享客户端，local 模式只使用 `getSession`。
+
+## 桌面 App（Electron）
+
+桌面版把前端静态文件与 Python sidecar 一起打进 Electron，普通用户无需安装 Python / Node.js。实现集中在 `desktop/`、`backend/app/desktop.py`、`backend/tree_thinking.spec` 与 `scripts/`。
+
+### 进程链路
+
+1. Electron 主进程 `desktop/main.cjs` 启动；`app.setName('TreeThinking')` 使 `app.getPath('userData')` 指向 `%APPDATA%\TreeThinking`。
+2. 主进程以子进程方式拉起后端：
+   - 打包态：`resources/backend/tree-thinking-backend(.exe)`；
+   - 开发态（在 `desktop/` 目录执行 `npm start`）：`backend/.venv` 中的 Python 执行 `python -m app.desktop`。
+3. 后端只监听 `127.0.0.1`，端口传 `0` 由系统分配；uvicorn 启动完成后把真实端口打印为 `TT_PORT=<port>`。
+4. 主进程从 sidecar 的 stdout / stderr 解析 `TT_PORT`（30 秒超时），再轮询 `GET /health`（间隔 500 ms、单次 2 秒超时、最长 30 秒）。
+5. 健康检查通过后创建窗口并加载 `http://127.0.0.1:<port>/`。
+6. 桌面壳固定 `APP_MODE=local`、`SERVE_FRONTEND=1`，由后端同源托管 `frontend/dist`，页面与 `/api` 同源，不依赖 Vite 代理。
+
+### 数据目录
+
+解析优先级从高到低：
+
+1. 环境变量 `TREE_THINKING_DATA_DIR`（显式指定）；
+2. 便携版 `<exe 所在目录>\data`（目录必须可写）；
+3. `app.getPath('userData')`，即 `%APPDATA%\TreeThinking`（安装版与 Electron 开发态默认）。
+
+目录结构：
+
+```
+<数据目录>/
+├─ app.db        # SQLite 数据库
+├─ uploads/      # 附件
+├─ saves/        # 后端画布快照（每个画布一份 JSON）
+└─ logs/
+   ├─ app.log      # Electron 主进程日志（带时间戳）
+   └─ backend.log  # sidecar 的 stdout / stderr 原文（含 TT_PORT）
+```
+
+两个日志文件各自超过 5 MB 时轮转为 `<file>.1`。
+
+### 关键环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| `TREE_THINKING_DATA_DIR` | 显式覆盖数据目录，优先级最高 |
+| `SERVE_FRONTEND` | 为 `1` 时由后端同源托管静态前端；桌面壳固定开启，服务器模式默认关闭 |
+| `STATIC_DIR` | 前端构建产物目录；打包态为 `resources/frontend/dist`，开发态为仓库 `frontend/dist` |
+| `TT_SHUTDOWN_TOKEN` | 主进程每次启动生成的随机令牌；后端仅在设置该变量时注册 `POST /api/desktop/shutdown`，并用 `X-Shutdown-Token` 校验 |
+| `TT_PORT` | sidecar 启动后输出、供 Electron 解析的随机端口，不需要手动设置 |
+
+`DB_PATH`、`UPLOAD_DIR` 仍可显式覆盖；未设置时默认随 `TREE_THINKING_DATA_DIR` 落到数据目录。
+
+### 日志与排查
+
+- 安装版日志在 `%APPDATA%\TreeThinking\logs`；便携版默认在 `<exe 所在目录>\data\logs`，目录不可写时随数据目录回落到 `%APPDATA%\TreeThinking\logs`。
+- 启动失败时主进程弹出错误框，包含日志目录与 sidecar 最近输出，同时写入 `app.log`。
+- 后端提前退出或运行中崩溃时弹出「后端已退出」，附带 `backend.log` 路径与最近输出。
+- 先看 `backend.log` 是否出现 `TT_PORT=`；没有则说明 sidecar 未成功启动（可执行文件缺失、依赖损坏或权限问题），再看 `app.log` 中「启动后端」「后端已监听端口」「启动失败」等时间戳记录。
+
+### 窗口、外链与退出
+
+- 单实例：使用 `app.requestSingleInstanceLock()`；再次启动时恢复并聚焦已有窗口。
+- 优雅退出：`before-quit` → `POST /api/desktop/shutdown`（令牌校验）→ 等待 3 秒 → `child.kill()` → 等待 2 秒 → Windows 下 `taskkill /PID <pid> /T /F` 兜底。
+- 外链：新窗口请求只放行 `http` / `https` / `mailto` 并交给系统浏览器，其它协议拒绝；页面内跳转只允许 `127.0.0.1:<后端端口>`，其它 `http` / `https` 也交给系统浏览器。
+- 导出 / 下载：`will-download` 统一弹出系统保存对话框，取消则中止，不静默写盘。
+- 菜单「File → Open Data Folder」直接打开当前数据目录。
+
+### 构建与打包
+
+前置条件：已创建 `backend/.venv`，并已安装 `frontend/` 与 `desktop/` 的 npm 依赖。
+
+```powershell
+# 一键：前端 build → 后端 PyInstaller → electron-builder
+.\scripts\build-desktop.ps1
+
+# 跳过已完成的前端 / 后端
+.\scripts\build-desktop.ps1 -SkipFrontend
+.\scripts\build-desktop.ps1 -SkipBackend
+
+# 只构建后端 sidecar
+.\scripts\build-backend.ps1
+
+# 只做 Electron 打包（需已有 frontend/dist 与 backend/dist/tree-thinking-backend）
+cd desktop
+npm run dist
+```
+
+开发态运行桌面壳（需先 `npm run build` 生成 `frontend/dist`）：
+
+```powershell
+cd desktop
+npm install
+npm start
+```
+
+产物：
+
+| 路径 | 说明 |
+| --- | --- |
+| `backend/dist/tree-thinking-backend/tree-thinking-backend.exe` | Python sidecar（onedir） |
+| `desktop/release/win-unpacked/` | Electron 解包目录 |
+| `desktop/release/TreeThinking-<版本>-x64.msi` | MSI 安装包，默认按当前用户安装 |
+| `desktop/release/TreeThinking-<版本>-x64-portable.exe` | 便携版 |
+| `desktop/release/SHA256SUMS.txt` | 安装包与便携版的 SHA256 |
+
+> 首次构建 MSI 时 electron-builder 会自动下载 WiX 4，需要网络。如果 Electron 或 WiX 下载超时，可设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 与 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` 后重试。
+
+产物检查：
+
+```powershell
+.\scripts\check-desktop-release.ps1
+```
+
+脚本扫描 `desktop/release/win-unpacked/resources`：禁止出现 `.env`、`app.db` 以及 `uploads/`、`tests/`、`.venv/`、`node_modules/`；确认后端 sidecar 与前端入口存在；最后生成 `SHA256SUMS.txt`。
+
+### 旧数据手动迁移
+
+桌面 App 不自动迁移仓库内的 `backend/data`：
+
+1. 完全退出 App（可在任务管理器确认没有残留进程）；
+2. 保留旧 `backend/data` 作为备份；
+3. 把其中的 `app.db`、`uploads/`、`saves/` 拷贝到 `%APPDATA%\TreeThinking`（便携版为 `<exe 所在目录>\data`）；
+4. 重新启动 App。
+
+### 与服务器模式的关系
+
+- 静态托管由 `SERVE_FRONTEND` 门控：桌面壳显式设为 `1`，服务器部署保持默认关闭，登录、账号隔离与部署流程均未改动。
+- 服务器部署仍以 `server/deploy.md` 为准，本文档不改变其中的说明。
+
+### 当前边界
+
+- 本轮未做代码签名，Windows SmartScreen 会提示未知发布者。
+- 未实现自动更新。
+- macOS / Linux 只通过 `app.getPath('userData')` 与 `PORTABLE_EXECUTABLE_DIR` 预留了路径基础，未实际构建或验证。
+
 ## 更新日志写作约定
 
 - **分类前缀**：每条更新必须以分类前缀开头：`新增：` / `优化：` / `修复：` / `说明：` / `文档：` / `版本：`。

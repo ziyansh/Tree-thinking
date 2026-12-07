@@ -526,10 +526,3 @@ class ImportPayload(CamelModel):
     nodes: list[ImportNode] = []
     # 笔记连接：引用的是导入文件里的旧节点 id
     links: list[NoteLinkCreate] = []
-
-
-class AuthCredentials(CamelModel):
-    """注册 / 登录请求：用户名与密码。"""
-
-    username: str
-    password: str

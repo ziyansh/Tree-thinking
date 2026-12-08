@@ -457,7 +457,7 @@ def test_export_and_import_roundtrip(client, session_factory):
 
     data = response.json()
     assert data["app"] == "tree-thinking"
-    assert data["version"] == 1
+    assert data["version"] == 2
     assert data["exportedAt"]
     assert data["project"]["name"] == "导出测试"
     assert len(data["nodes"]) == 2
@@ -523,7 +523,7 @@ def test_import_rejects_invalid_payload(client):
     )
     assert missing_app.status_code == 400
 
-    bad_version = client.post("/api/projects/import", json={**base, "version": 2})
+    bad_version = client.post("/api/projects/import", json={**base, "version": 3})
     assert bad_version.status_code == 400
 
     no_nodes = client.post("/api/projects/import", json={**base, "nodes": []})

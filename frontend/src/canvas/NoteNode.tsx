@@ -1,8 +1,13 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
-import { Handle, Position } from '@xyflow/react'
+import { createPortal } from 'react-dom'
 import type { NodeProps } from '@xyflow/react'
-import { Pin, Trash2 } from 'lucide-react'
+import { Download, FileText, Pin, Trash2, Upload, X } from 'lucide-react'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import rehypeKatex from 'rehype-katex'
+import 'katex/dist/katex.min.css'
 import {
   NOTE_DEFAULT_HEIGHT,
   NOTE_DEFAULT_WIDTH,
@@ -11,14 +16,37 @@ import {
   useGraphStore,
 } from '../store/graphStore'
 import type { NoteFlowNode } from '../store/graphStore'
-import { CORNER_ZONES, EDGE_ZONES, IconButton } from './CardNode'
+import type { AttachmentDTO } from '../api/types'
+import { CORNER_ZONES, EDGE_ZONES, IconButton, MARKDOWN_CLASS } from './CardNode'
 import type { ResizeEdge } from './CardNode'
 import { formatModifiedTime } from '../lib/time'
 import { useSpacePressed } from '../lib/spaceKey'
+import { useEscapeHandler } from '../lib/escapeStack'
 import { highlightText } from '../lib/highlight'
-import { NOTE_LINK_DOT, startNoteLinkDrag, useNoteLinkDragSignal } from './noteLink'
+import { remarkSearchFlash } from '../lib/markdownHighlight'
+import { collapsedCardHeight } from '../lib/cardLayout'
+import { ConnectionDots } from './ConnectionDots'
+import { api } from '../api/client'
+import { openAttachment } from './AttachmentComposer'
 
-/** 笔记卡片：双击空白画布创建，标题/正文独立编辑，拥有自己的宽高 */
+/** 右键「重新上传」事件：Canvas 分发节点 id，对应附件卡片点击隐藏的文件输入框 */
+export const NOTE_REUPLOAD_EVENT = 'tt:note-reupload'
+
+/** 附件大小文案：小于 10 的值保留一位小数，其余取整 */
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
+}
+
+/** 笔记卡片：文本 / 图片 / 视频 / 音频 / 文件五种类型，均可折叠与连接 */
 function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
   const { node } = data
   const updateNoteTitle = useGraphStore((state) => state.updateNoteTitle)
@@ -26,20 +54,23 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
   const updateNoteSize = useGraphStore((state) => state.updateNoteSize)
   const togglePin = useGraphStore((state) => state.togglePin)
   const removeNode = useGraphStore((state) => state.deleteNode)
+  const updateNoteAttachment = useGraphStore((state) => state.updateNoteAttachment)
   // 选中态与聊天卡片共用同一份多选集合
   const isSelected = useGraphStore((state) => state.selectedNodeIds.includes(node.id))
   // 修改时间跟随设置中的时间制式，设置变更后立即重新格式化
   const timeFormat = useGraphStore((state) => state.preferences.timeFormat)
+  const cardFontSize = useGraphStore((state) => state.preferences.cardFontSize)
   // 双击进入编辑：沿用设置中的双击间隔与漂移距离
   const doubleClickMs = useGraphStore((state) => state.preferences.doubleClickMs)
   const dragDriftDistance = useGraphStore((state) => state.preferences.dragDriftDistance)
   const spacePressed = useSpacePressed()
-  // 连线拖拽状态：从回答端出发时笔记端连接点可连接
-  const linkDrag = useNoteLinkDragSignal()
-  const linkConnectable = linkDrag.active && linkDrag.sourceKind === 'answer'
-  const linkSnapped = linkConnectable && linkDrag.snappedNodeId === node.id
-  // 起点连接点：拖拽期间保持实心强调色，明确连线从哪里出发
-  const linkSource = linkDrag.active && linkDrag.sourceNodeId === node.id
+  // 串联判断：同时存在入边与出边的笔记会被提示「内容不进入上下文」
+  const isLinkedInContext = useGraphStore(
+    (state) =>
+      state.edges.some((edge) => edge.targetId === node.id) &&
+      state.edges.some((edge) => edge.sourceId === node.id),
+  )
+  // 连线拖拽状态：所有卡片连接点互通，由 ConnectionDots 统一处理
   const modifiedTime = formatModifiedTime(node.updatedAt, timeFormat)
   /** 新建 1.2 秒内的笔记播放一次入场动画 */
   const createdAtMs = node.createdAt ? Date.parse(node.createdAt) : Number.NaN
@@ -50,6 +81,11 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
   // 标题与正文默认只读，双击才进入编辑，单击留给拖拽与选中
   const [editingTitle, setEditingTitle] = useState(false)
   const [editingContent, setEditingContent] = useState(false)
+  // 图片大图预览：点击图片打开，Esc / 点击遮罩关闭
+  const [previewOpen, setPreviewOpen] = useState(false)
+  /** 空白附件卡片：选择文件后上传并写入附件 */
+  const [uploading, setUploading] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   // Esc 取消标题编辑时置位，避免随后的失焦再次提交
   const escapedRef = useRef(false)
   // Esc 取消正文编辑时置位，避免随后的失焦提交
@@ -71,6 +107,20 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
   // 外部变化（撤销、重新载入）时同步本地草稿
   useEffect(() => setTitle(node.question), [node.question])
   useEffect(() => setContent(node.answer), [node.answer])
+
+  // 右键「重新上传」：只响应本卡片，点击隐藏的文件输入框
+  useEffect(() => {
+    const onReupload = (event: Event) => {
+      const detail = (event as CustomEvent<{ nodeId?: string }>).detail
+      if (detail?.nodeId !== node.id) return
+      fileInputRef.current?.click()
+    }
+    window.addEventListener(NOTE_REUPLOAD_EVENT, onReupload)
+    return () => window.removeEventListener(NOTE_REUPLOAD_EVENT, onReupload)
+  }, [node.id])
+
+  // 图片预览打开时按 Esc 关闭
+  useEscapeHandler(previewOpen, () => setPreviewOpen(false))
 
   // 命中正文时按字符位置估算滚动比例，把高亮内容滚到可视区中间
   useEffect(() => {
@@ -148,6 +198,39 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
 
   const width = sizeDraft?.width ?? node.width ?? NOTE_DEFAULT_WIDTH
   const height = sizeDraft?.height ?? node.height ?? NOTE_DEFAULT_HEIGHT
+  const attachment: AttachmentDTO | undefined = node.attachments[0]
+  // 文本卡片与聊天卡片一致，正文只在 text 类型下渲染；blank 为待选择文件的附件卡片
+  const isText = node.noteKind === 'text' || !node.noteKind
+  const isBlank = node.noteKind === 'blank'
+  /** Markdown 渲染插件：命中搜索关键词时追加高亮 */
+  const markdownPlugins = useMemo(
+    () =>
+      flash
+        ? [remarkGfm, remarkMath, remarkSearchFlash(flash.term)]
+        : [remarkGfm, remarkMath],
+    [flash],
+  )
+
+  /** 空白附件卡片选择文件：上传后写入附件并切换为对应类型 */
+  const handleChooseFile = async (file: File | null) => {
+    if (!file) return
+    const maxMb = useGraphStore.getState().preferences.maxUploadMb || 20
+    if (file.size > maxMb * 1024 * 1024) {
+      window.alert(`「${file.name}」超过 ${maxMb}MB，已跳过`)
+      return
+    }
+    setUploading(true)
+    try {
+      const attachment = await api.uploadAttachment(file, { parse: false })
+      await updateNoteAttachment(node.id, attachment)
+    } catch (err) {
+      window.alert(
+        `添加附件失败：${err instanceof Error ? err.message : '未知错误'}`,
+      )
+    } finally {
+      setUploading(false)
+    }
+  }
 
   const commitTitle = () => {
     setEditingTitle(false)
@@ -310,12 +393,59 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
     }
 
   // 选中、悬停与错误态都由卡片外边框表达，缩放命中区本身保持透明
-
   const boxShadow = isSelected
     ? '0 0 0 1px var(--accent), 0 0 24px var(--accent-dim)'
     : dragging
       ? '0 12px 28px rgba(0, 0, 0, 0.28)'
       : '0 2px 10px color-mix(in srgb, var(--bg-canvas) 75%, transparent)'
+
+  const borderClass = isSelected ? 'border-accent' : 'border-subtle hover:border-accent'
+
+  /** 隐藏文件输入框：空白卡片「选择文件」与右键「重新上传」共用 */
+  const fileInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      className="nodrag hidden"
+      onChange={(event) => {
+        const file = event.target.files?.[0] ?? null
+        event.target.value = ''
+        void handleChooseFile(file)
+      }}
+    />
+  )
+
+  // 折叠态：只保留标题行（最多两行），不渲染正文与媒体
+  if (node.collapsed) {
+    return (
+      <div
+        className={[
+          'group card-drag-handle relative flex flex-col justify-center rounded-xl border bg-card px-3 py-3 transition-[border-color,box-shadow] duration-150 ease-out',
+          entering ? 'card-enter' : '',
+          node.pinned ? 'cursor-default' : 'cursor-grab active:cursor-grabbing',
+          borderClass,
+        ].join(' ')}
+        style={{
+          width,
+          height: collapsedCardHeight(cardFontSize),
+          boxShadow,
+        }}
+      >
+        <ConnectionDots nodeId={node.id} />
+        {fileInput}
+        <div className="flex min-w-0 items-start gap-1 px-[calc(10px*var(--card-font-scale))]">
+          <h3
+            data-search-field="title"
+            title={title || undefined}
+            className="line-clamp-2 min-w-0 break-words font-semibold leading-snug text-accent"
+            style={{ fontSize: 'calc(var(--card-font-size) + 1px)' }}
+          >
+            {title || <span className="text-muted">附件标题</span>}
+          </h3>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div
@@ -323,7 +453,7 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
         'group card-drag-handle relative flex flex-col rounded-xl border bg-card p-3 transition-[border-color,box-shadow] duration-150 ease-out',
         entering ? 'card-enter' : '',
         node.pinned ? 'cursor-default' : 'cursor-grab active:cursor-grabbing',
-        isSelected ? 'border-accent' : 'border-subtle hover:border-accent',
+        borderClass,
       ].join(' ')}
       style={{
         width,
@@ -340,36 +470,16 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
         </span>
       )}
 
-      {/* 笔记连接点：标题行最左侧、靠近左边框；标题行留出左侧空间避免遮挡 */}
-      <Handle
-        id="note-link-in"
-        type="target"
-        position={Position.Left}
-        isConnectable={false}
-        title="拖动连接到回答卡片"
-        aria-label="拖动连接到回答卡片"
-        onPointerDown={(event) => startNoteLinkDrag(event, node.id, 'note')}
-        onClick={(event) => event.stopPropagation()}
-        className={[
-          'note-link-handle nodrag nopan',
-          linkSource ? 'is-source' : '',
-          linkConnectable ? 'is-connectable' : '',
-          linkSnapped ? 'is-snapped' : '',
-        ].join(' ')}
-        style={{
-          left: NOTE_LINK_DOT.left,
-          top: NOTE_LINK_DOT.top,
-          transform: 'none',
-        }}
-      />
+      <ConnectionDots nodeId={node.id} />
+      {fileInput}
 
       {/* 标题栏同时作为拖动手柄：空白处可拖动整张笔记 */}
-      <div className="card-drag-handle flex shrink-0 items-start gap-2 pl-[22px]">
+      <div className="card-drag-handle flex shrink-0 items-start gap-1 pl-[calc(6px*var(--card-font-scale))] pr-[calc(10px*var(--card-font-scale))]">
         {editingTitle ? (
           <input
             ref={titleInputRef}
             value={title}
-            placeholder="笔记标题"
+            placeholder="附件标题"
             data-search-field="title"
             onChange={(event) => setTitle(event.target.value)}
             onBlur={commitTitle}
@@ -394,7 +504,7 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
             onPointerDown={handleTitlePointerDown}
             onPointerUp={handleTitlePointerUp}
             data-search-field="title"
-            className="min-w-0 flex-1 select-none break-words rounded-md px-1 py-0.5 font-semibold leading-snug text-accent"
+            className="line-clamp-2 min-w-0 flex-1 select-none break-words rounded-md px-1 py-0.5 font-semibold leading-snug text-accent"
             style={{ fontSize: 'calc(var(--card-font-size) + 1px)' }}
           >
             {title ? (
@@ -404,16 +514,16 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
                 title
               )
             ) : (
-              <span className="text-muted">笔记标题</span>
+              <span className="text-muted">附件标题</span>
             )}
           </h3>
         )}
         <div className="flex shrink-0 items-center gap-1">
-          <IconButton title="删除笔记" danger onClick={() => void removeNode(node.id)}>
+          <IconButton title="删除附件卡片" danger onClick={() => void removeNode(node.id)}>
             <Trash2 size={14} />
           </IconButton>
           <IconButton
-            title={node.pinned ? '取消固定' : '固定笔记'}
+            title={node.pinned ? '取消固定' : '固定附件卡片'}
             active={node.pinned}
             onClick={() => void togglePin(node.id)}
           >
@@ -422,42 +532,135 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
         </div>
       </div>
 
-      {/* 正文：默认只读，双击进入编辑；编辑中 Tab 插入 4 个空格 */}
-      {editingContent ? (
-        <textarea
-          ref={contentInputRef}
-          value={content}
-          placeholder="记录你的想法…"
-          onChange={(event) => setContent(event.target.value)}
-          onBlur={commitContent}
-          onKeyDown={handleContentKeyDown}
-          data-search-field="answer"
-          className={[
-            'nodrag nopan selectable-text mt-2 min-h-0 flex-1 resize-none rounded-lg border border-subtle bg-elevated px-2 py-1.5 leading-[1.65] text-body outline-none transition-colors duration-150 placeholder:text-muted focus:border-accent',
-            spacePressed ? '' : 'nowheel',
-          ].join(' ')}
-          style={{ fontSize: 'var(--card-font-size)' }}
-        />
-      ) : (
-        <div
-          ref={contentBodyRef}
-          onPointerDown={handleContentPointerDown}
-          onPointerUp={handleContentPointerUp}
-          data-search-field="answer"
-          className={[
-            'mt-2 min-h-0 flex-1 select-none overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-subtle px-2 py-1.5 leading-[1.65] text-body',
-            spacePressed ? '' : 'nowheel',
-          ].join(' ')}
-          style={{ fontSize: 'var(--card-font-size)' }}
-        >
-          {content ? (
-            flash ? (
-              <span key={flash.nonce}>{highlightText(content, flash.term, 'search-flash')}</span>
+      {/* 串联提示：笔记本身不进入上下文，只用于阅读与整理 */}
+      {isLinkedInContext && (
+        <p className="mt-1 shrink-0 pl-[26px] text-[10px] leading-snug text-muted">
+          附件内容不进入上下文
+        </p>
+      )}
+
+      {isText ? (
+        // 文本笔记：默认只读，双击进入编辑；编辑中 Tab 插入 4 个空格
+        editingContent ? (
+          <textarea
+            ref={contentInputRef}
+            value={content}
+            placeholder="记录你的想法…"
+            onChange={(event) => setContent(event.target.value)}
+            onBlur={commitContent}
+            onKeyDown={handleContentKeyDown}
+            data-search-field="answer"
+            className={[
+              'nodrag nopan selectable-text mt-2 min-h-0 flex-1 resize-none rounded-lg border border-subtle bg-elevated px-2 py-1.5 leading-[1.65] text-body outline-none transition-colors duration-150 placeholder:text-muted focus:border-accent',
+              spacePressed ? '' : 'nowheel',
+            ].join(' ')}
+            style={{ fontSize: 'var(--card-font-size)' }}
+          />
+        ) : (
+          <div
+            ref={contentBodyRef}
+            onPointerDown={handleContentPointerDown}
+            onPointerUp={handleContentPointerUp}
+            data-search-field="answer"
+            className={[
+              'mt-2 min-h-0 flex-1 overflow-y-auto break-words rounded-lg border border-subtle px-2 py-1.5 leading-[1.65] text-body',
+              node.noteMarkdown ? '' : 'select-none whitespace-pre-wrap',
+              spacePressed ? '' : 'nowheel',
+            ].join(' ')}
+            style={{ fontSize: 'var(--card-font-size)' }}
+          >
+            {content ? (
+              node.noteMarkdown ? (
+                <div key={flash?.nonce} className={MARKDOWN_CLASS}>
+                  <Markdown remarkPlugins={markdownPlugins} rehypePlugins={[rehypeKatex]}>
+                    {content}
+                  </Markdown>
+                </div>
+              ) : flash ? (
+                <span key={flash.nonce}>{highlightText(content, flash.term, 'search-flash')}</span>
+              ) : (
+                content
+              )
             ) : (
-              content
-            )
+              <span className="text-muted">双击编辑正文</span>
+            )}
+          </div>
+        )
+      ) : (
+        // 附件卡片：无边框媒体区域，卡片内自适应宽高比
+        <div className="mt-2 flex min-h-0 flex-1 flex-col">
+          {isBlank ? (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-subtle px-3 text-center">
+              <p className="card-scale-11 text-muted">
+                {uploading ? '正在添加附件…' : '空白附件卡片'}
+              </p>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="nodrag flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 card-scale-12 font-medium text-canvas transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Upload size={12} className="card-scale-icon-sm" />
+                选择文件
+              </button>
+            </div>
+          ) : !attachment ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center rounded-lg border border-dashed border-subtle">
+              <p className="text-[11px] text-muted">附件缺失</p>
+            </div>
+          ) : node.noteKind === 'image' ? (
+            <button
+              type="button"
+              title="查看大图"
+              onClick={() => setPreviewOpen(true)}
+              className="nodrag nopan flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg outline-none"
+            >
+              <img
+                src={attachment.url}
+                alt={attachment.name}
+                draggable={false}
+                className="max-h-full max-w-full select-none object-contain"
+              />
+            </button>
+          ) : node.noteKind === 'video' ? (
+            <video
+              src={attachment.url}
+              controls
+              preload="metadata"
+              className={`nodrag nopan min-h-0 w-full flex-1 rounded-lg bg-black/40 object-contain ${spacePressed ? '' : 'nowheel'}`}
+            />
+          ) : node.noteKind === 'audio' ? (
+            <div className="flex min-h-0 flex-1 flex-col justify-center gap-2">
+              <p className="truncate text-[11px] text-muted" title={attachment.name}>
+                {attachment.name}
+              </p>
+              <audio src={attachment.url} controls className="w-full" />
+            </div>
           ) : (
-            <span className="text-muted">双击编辑正文</span>
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-lg bg-elevated/40 px-2 text-center">
+              <FileText size={28} className="shrink-0 text-muted" />
+              <p className="line-clamp-2 max-w-full break-all text-[11px] text-body" title={attachment.name}>
+                {attachment.name}
+              </p>
+              <p className="text-[10px] text-muted">{formatFileSize(attachment.size)}</p>
+              <div className="flex items-center gap-2">
+                <a
+                  href={attachment.url}
+                  download={attachment.name}
+                  className="nodrag flex items-center gap-1 rounded-md border border-subtle px-2 py-0.5 text-[11px] text-body transition-colors duration-150 hover:border-strong hover:text-ink"
+                >
+                  <Download size={11} />
+                  下载
+                </a>
+                <button
+                  type="button"
+                  onClick={() => openAttachment(attachment)}
+                  className="nodrag rounded-md border border-subtle px-2 py-0.5 text-[11px] text-body transition-colors duration-150 hover:border-strong hover:text-ink"
+                >
+                  打开
+                </button>
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -467,7 +670,7 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
         <div
           key={zone.edge}
           role="separator"
-          aria-label="拖动调整笔记尺寸"
+          aria-label="拖动调整附件尺寸"
           onPointerDown={startResize(zone.edge)}
           onClick={(event) => event.stopPropagation()}
           className={['nodrag nopan absolute', zone.position, zone.cursor].join(' ')}
@@ -477,12 +680,39 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
         <div
           key={zone.edge}
           role="separator"
-          aria-label="拖动调整笔记尺寸"
+          aria-label="拖动调整附件尺寸"
           onPointerDown={startResize(zone.edge)}
           onClick={(event) => event.stopPropagation()}
           className={['nodrag nopan absolute h-3 w-3', zone.position, zone.cursor].join(' ')}
         />
       ))}
+
+      {/* 图片大图预览：portal 到 body，避免被画布 transform 影响定位 */}
+      {previewOpen &&
+        attachment &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 p-8"
+            onClick={() => setPreviewOpen(false)}
+          >
+            <button
+              type="button"
+              title="关闭预览"
+              aria-label="关闭预览"
+              onClick={() => setPreviewOpen(false)}
+              className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition-colors duration-150 hover:bg-white/20"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={attachment.url}
+              alt={attachment.name}
+              onClick={(event) => event.stopPropagation()}
+              className="max-h-full max-w-full object-contain"
+            />
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

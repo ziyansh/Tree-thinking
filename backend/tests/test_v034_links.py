@@ -277,11 +277,11 @@ def test_delete_project_removes_links(client, session_factory):
 
 
 def test_note_link_settings_defaults_and_update(client):
-    """默认直角线 1.5 / #3a3f4a / none；保存 curved 与 shift-note 生效，粗细夹取。"""
+    """默认直角线 1.5 / #454549 / none；保存 curved 与 shift-note 生效，粗细夹取。"""
     defaults = client.get("/api/settings").json()
     assert defaults["noteLinkStyle"] == "orthogonal"
     assert defaults["noteLinkWidth"] == 1.5
-    assert defaults["noteLinkColor"] == "#3a3f4a"
+    assert defaults["noteLinkColor"] == "#454549"
     assert defaults["noteLinkReleaseAction"] == "none"
 
     updated = client.put(

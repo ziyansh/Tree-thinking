@@ -56,12 +56,12 @@ MAX_THEME_HUE = 360
 DEFAULT_EDGE_WIDTH = 1.5
 MIN_EDGE_WIDTH = 0.5
 MAX_EDGE_WIDTH = 12
-DEFAULT_EDGE_COLOR = "#3a3f4a"
+DEFAULT_EDGE_COLOR = "#454549"
 # 笔记连接线：样式默认直角线，粗细沿用普通连线范围，颜色默认同连线色
 DEFAULT_NOTE_LINK_STYLE = "orthogonal"
 NOTE_LINK_STYLES = ("curved", "orthogonal")
 DEFAULT_NOTE_LINK_WIDTH = 1.5
-DEFAULT_NOTE_LINK_COLOR = "#3a3f4a"
+DEFAULT_NOTE_LINK_COLOR = "#454549"
 DEFAULT_NOTE_LINK_RELEASE_ACTION = "none"
 NOTE_LINK_RELEASE_ACTIONS = ("none", "shift-note", "note")
 DEFAULT_THEME_MODE = "system"
@@ -84,6 +84,8 @@ CANVAS_STYLES = ("none", "dots")
 DEFAULT_SEARCH_LIMIT = 50
 MIN_SEARCH_LIMIT = 1
 MAX_SEARCH_LIMIT = 50
+# 粘贴/选择文件时是否立即调用外部 Files API 解析附件；默认关闭
+DEFAULT_AUTO_PARSE_ATTACHMENTS = False
 # 联网搜索模式：smart（模型自主搜索）/ forced（预检索注入）
 DEFAULT_WEB_SEARCH_MODE = "smart"
 WEB_SEARCH_MODES = ("smart", "forced")
@@ -456,6 +458,11 @@ def effective(db: Session, user: User | None = None) -> dict:
             MIN_SEARCH_LIMIT,
             MAX_SEARCH_LIMIT,
         ),
+        "auto_parse_attachments": (
+            bool(row.auto_parse_attachments)
+            if row and row.auto_parse_attachments is not None
+            else DEFAULT_AUTO_PARSE_ATTACHMENTS
+        ),
     }
 
 
@@ -521,6 +528,10 @@ def dto(db: Session, user: User | None = None) -> dict:
         "canvasStyle": values["canvas_style"],
         # 模型搜索上限（1–50，旧配置的 0 按 50 处理）
         "searchLimit": values["search_limit"],
+        # 后端配置的附件上传上限（MB，只读；由 MAX_UPLOAD_MB 控制）
+        "maxUploadMb": max(1, int(config.MAX_UPLOAD_MB)),
+        # 粘贴/选择文件时是否立即调用外部 Files API
+        "autoParseAttachments": values["auto_parse_attachments"],
     }
 
 
@@ -730,6 +741,8 @@ def update(db: Session, patch: dict, user: User | None = None) -> dict:
             MIN_SEARCH_LIMIT,
             MAX_SEARCH_LIMIT,
         )
+    if patch.get("auto_parse_attachments") is not None:
+        row.auto_parse_attachments = bool(patch["auto_parse_attachments"])
 
     # 旧明文 Key 在下一次保存时自动转成密文
     for name in ("api_key", "openai_api_key", "ark_api_key"):

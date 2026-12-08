@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app import config
-from app.api import attachments, links, models, nodes, projects, search, settings
+from app.api import attachments, edges, links, models, nodes, projects, search, settings
 from app.db import init_db
 from app.server import auth_api
 
@@ -47,6 +47,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_api.router)
     app.include_router(projects.router)
+    app.include_router(edges.router)
     app.include_router(links.router)
     app.include_router(nodes.router)
     app.include_router(settings.router)

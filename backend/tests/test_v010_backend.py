@@ -17,7 +17,7 @@ SETTING_DEFAULTS = {
     "undoSteps": 10,
     "themeHue": 173,
     "edgeWidth": 1.5,
-    "edgeColor": "#3a3f4a",
+    "edgeColor": "#454549",
     "themeMode": "system",
     "timeFormat": "24h",
 }

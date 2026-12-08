@@ -1,11 +1,11 @@
 """节点相关的共用查询与序列化辅助函数。"""
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import ConversationNode, Project
-from app.schemas import NodeOut
+from app.models import ConversationNode, NodeEdge, Project
+from app.schemas import EdgeOut, NodeOut
 from app.services import settings as runtime_settings
 
 # 笔记卡片的默认尺寸与最小尺寸（笔记不共享全局卡片尺寸）
@@ -79,3 +79,106 @@ def collect_subtree_ids(db: Session, root_id: str) -> list[str]:
     for child_id in child_ids:
         ids.extend(collect_subtree_ids(db, child_id))
     return ids
+
+
+def edge_to_dto(edge: NodeEdge) -> dict:
+    """连接 ORM 转 camelCase 字典。"""
+    return EdgeOut.model_validate(edge).model_dump(by_alias=True)
+
+
+def project_edges(db: Session, project_id: str) -> list[NodeEdge]:
+    """取画布全部通用连接，按创建时间排序。"""
+    return list(
+        db.scalars(
+            select(NodeEdge)
+            .where(NodeEdge.project_id == project_id)
+            .order_by(NodeEdge.created_at, NodeEdge.id)
+        ).all()
+    )
+
+
+def would_create_cycle(
+    db: Session, source_id: str, target_id: str
+) -> bool:
+    """从 target 沿出边搜索，如果能到 source，则 source->target 会形成环。"""
+    if source_id == target_id:
+        return True
+    seen = {target_id}
+    queue = [target_id]
+    while queue:
+        current = queue.pop()
+        next_ids = db.scalars(
+            select(NodeEdge.target_id).where(NodeEdge.source_id == current)
+        ).all()
+        for next_id in next_ids:
+            if next_id == source_id:
+                return True
+            if next_id not in seen:
+                seen.add(next_id)
+                queue.append(next_id)
+    return False
+
+
+def sync_primary_parent(db: Session, target: ConversationNode) -> None:
+    """把 chat 目标的 parent_id 同步为最早的 chat 入边 source。
+
+    parent_id 只缓存「chat -> chat」的主父关系；涉及笔记的连接只存在于
+    NodeEdge，避免笔记被当作子卡片影响建议箭头、根卡片判断与删除回退。
+    """
+    if target.node_type != "chat":
+        target.parent_id = None
+        return
+    first_source = db.scalar(
+        select(NodeEdge.source_id)
+        .join(ConversationNode, ConversationNode.id == NodeEdge.source_id)
+        .where(
+            NodeEdge.target_id == target.id,
+            ConversationNode.node_type == "chat",
+        )
+        .order_by(NodeEdge.created_at, NodeEdge.id)
+        .limit(1)
+    )
+    target.parent_id = first_source
+
+
+def create_edge(
+    db: Session,
+    project_id: str,
+    source: ConversationNode,
+    target: ConversationNode,
+) -> NodeEdge:
+    """创建一条通用连接；已存在时返回原记录。"""
+    if source.id == target.id:
+        raise HTTPException(status_code=400, detail="卡片不能连接自身")
+    if source.project_id != project_id or target.project_id != project_id:
+        raise HTTPException(status_code=400, detail="卡片不属于该画布")
+
+    existing = db.scalar(
+        select(NodeEdge).where(
+            NodeEdge.project_id == project_id,
+            or_(
+                (NodeEdge.source_id == source.id)
+                & (NodeEdge.target_id == target.id),
+                (NodeEdge.source_id == target.id)
+                & (NodeEdge.target_id == source.id),
+            ),
+        )
+    )
+    if existing is not None:
+        # 同一对卡片只保留一条连接：无论从哪一端发起都视为同一条
+        return existing
+
+    if would_create_cycle(db, source.id, target.id):
+        raise HTTPException(status_code=400, detail="该连接会形成环")
+
+    edge = NodeEdge(
+        project_id=project_id,
+        source_id=source.id,
+        target_id=target.id,
+    )
+    db.add(edge)
+    db.flush()
+    # 主父节点只缓存 chat -> chat 关系，且只在为空时补上；已有主父不覆盖
+    if target.parent_id is None and source.node_type == "chat" and target.node_type == "chat":
+        target.parent_id = source.id
+    return edge

@@ -4,18 +4,25 @@
 
 | 术语 | 含义 |
 | --- | --- |
-| 母卡片 | 被追问、被连线的来源卡片：逻辑上位于主链/分支上游，笔记连接线中与笔记相连的问答卡片 |
+| 母卡片 | 被追问、被连线的来源卡片：有向连接的上游端点 |
 | 子卡片 | 由母卡片追问或候选方向创建出的下游卡片，`data.node.parentId` 指向母卡片 |
-| 逻辑连线 | 回答卡片之间的父子关系线，分为主链（第一子卡片，父右→子左）与分支（其余子卡片，上下边出线或共用母线） |
-| 笔记连接线 | 问答卡片与笔记卡片之间的弱关联线，无方向、可悬停删除，外观由「设置 → 外观 → 笔记连线」控制 |
-| 连接点 | 卡片上用于拖拽建立笔记连接线的小圆点：问答卡片右下工具栏一行、笔记卡片标题行最左侧 |
+| 卡片连接 | 所有卡片之间的统一有向连接（`NodeEdge`），使用顶部左右两个实心连接点与同一套连线样式 |
+| 连接点 | 每张卡片顶部左右各一个实心圆点，任意一端都能发起拖拽；附件与对话卡片共用 |
 | 状态更新 | 卡片内容或生成状态发生变化（尤其是 `streaming` / `done` 切换）；发生状态更新的卡片自动置顶 |
 | 获焦置顶 | 元素被点击、拖动或输入框获得焦点时，提到同类元素最上层 |
 | 动态层级 | 由 `lib/uiLayers.ts` 统一分配的运行时 `zIndex`：同类按「最新显示 / 状态更新 / 获焦」排序，跨类使用固定区段 |
-| 吸附 | 拖拽笔记连接线时，指针落入可连接卡片矩形内或靠近连接点 24px 内，预览线自动落到该连接点并高亮 |
-| 释放动作 | 松开指针时按当前吸附目标建立连接；未命中笔记时按设置决定是否新建空白笔记并连接 |
+| 吸附 | 拖拽卡片连接时，指针落入目标卡片矩形内或靠近连接点 24px 内，预览线自动落到最近连接点并高亮 |
 | 毛玻璃 / 透明底组件 | 背景半透明并叠加背景模糊的浮层或输入容器，统一使用 `.glass-surface`；参考资料抽屉使用更通透的 `.glass-surface-airy` |
-| 底层连线 | 所有连线（逻辑连线与笔记连接线）固定渲染在卡片之下，不随选中态抬升到卡片上方 |
+| 底层连线 | 所有卡片连接固定渲染在卡片之下，不随选中态抬升到卡片上方 |
+| DAG 边 | 通用连接 `NodeEdge`：`source_id -> target_id`，允许任意 chat / note 组合；同一对卡片只保留一条，连接关系与上下文的唯一权威 |
+| 主父节点 | `ConversationNode.parent_id` 缓存：只记录 chat → chat 的最早入边 source；建议、ghost、旧布局仍读取它，但不再代表全部连接 |
+| 祖先上下文 | 当前卡片沿入边反向可达的全部 chat 节点，按 `created_at + id` 稳定拓扑排序；附件只参与遍历、不进入 messages |
+| 附件卡片类型 | `note_kind`：blank / text / image / video / audio / file；文字卡片用 `answer` 存正文，附件卡片在 `attachments` 存一条附件元数据 |
+| 延迟解析 | `parse=False` 上传只保存本地文件；提交提问时由 `ensure_parsed_for_nodes()` 按需调用 Files API，解析结果写入 `fileId` 缓存 |
+| 链接附件 | 桌面端只保存原始文件绝对路径（`localPath`），不复制文件本体；服务器模式禁用 |
+| 重新上传 | 附件卡片右键动作：由 Canvas 分发 `tt:note-reupload` 事件，对应卡片打开隐藏文件输入框并替换原附件 |
+| Markdown 渲染 | 文字附件卡片的 `note_markdown` 开关：只读正文按 Markdown 与 LaTeX 渲染，编辑时仍显示原始文本 |
+| DAG 自动整理 | 按拓扑层级向右排布：串联链路延伸，并联兄弟纵向堆叠；附件与 ghost 组参与碰撞消解 |
 
 ## 单键多动作的 LIFO 优先级
 
@@ -51,26 +58,26 @@
 
 **「有状态更新的卡片/元素在上」**：新显示、有状态更新、获焦三者同等优先，都会把元素提到同类元素的最上层；同一元素同时满足多个条件时只提升一次，不重复累加。
 
-这套比较**主要对同类元素成立**：如卡片 A、B 之间按上述顺序排序，两个分支输入框之间也同样排序。不同类型之间使用固定区段；唯一例外是获焦 / 流式卡片会进入专属高区段（`activeCard`），从而压过笔记卡片，详见下方固定区段。
+这套比较**主要对同类元素成立**：如卡片 A、B 之间按上述顺序排序，两个分支输入框之间也同样排序。不同类型之间使用固定区段；唯一例外是获焦 / 流式卡片会进入专属高区段（`activeCard`），从而压过附件卡片，详见下方固定区段。
 
 ### 固定区段
 
 | 区段 | 基线 | 说明 |
 | --- | --- | --- |
 | 聊天卡片 | `10` | 未获焦、未流式的聊天卡片；含卡片内部抽屉（随卡片整体抬升） |
-| 猜你想问 / 自定义方向 | `900` | 建议箭头与自定义方向输入（收起/展开），高于普通卡片、低于笔记卡片 |
-| 笔记卡片 | `1000` | 未获焦的笔记卡片，高于猜你想问 |
-| 获焦 / 流式卡片 | `1200` | 点击选中的卡片（聊天或笔记）与正在流式输出的聊天卡片，视为状态更新，压在笔记卡片之上；多选时按置顶序号排列，最后点击的在上 |
-| 分支输入条 | `1400` | 必须高于卡片、笔记与猜你想问 |
+| 猜你想问 / 自定义方向 | `900` | 建议箭头与自定义方向输入（收起/展开），高于普通卡片、低于附件卡片 |
+| 附件卡片 | `1000` | 未获焦的附件卡片，高于猜你想问 |
+| 获焦 / 流式卡片 | `1200` | 点击选中的卡片（聊天或附件）与正在流式输出的聊天卡片，视为状态更新，压在附件卡片之上；多选时按置顶序号排列，最后点击的在上 |
+| 分支输入条 | `1400` | 必须高于卡片、附件与猜你想问 |
 | 聚焦输入 | `1600` | 自定义方向输入或分支输入获得焦点时使用，层级最高 |
 
-**笔记卡片高于猜你想问**：建议箭头（GhostNode）与自定义方向输入（GhostInputNode）在 `900` 区段，笔记卡片在 `1000` 区段，笔记不会被猜你想问遮挡。
+**附件卡片高于猜你想问**：建议箭头（GhostNode）与自定义方向输入（GhostInputNode）在 `900` 区段，附件卡片在 `1000` 区段，附件不会被猜你想问遮挡。
 
-**获焦卡片高于笔记**：用户点击、拖动或聚焦某张卡片时，该卡片视为发生状态更新，进入 `1200` 区段，可以压在笔记卡片之上；点击画布空白取消选中后回到原区段。多选时最后点击的卡片序号最大，显示在最上层。
+**获焦卡片高于附件**：用户点击、拖动或聚焦某张卡片时，该卡片视为发生状态更新，进入 `1200` 区段，可以压在附件卡片之上；点击画布空白取消选中后回到原区段。多选时最后点击的卡片序号最大，显示在最上层。
 
-**输入框聚焦时置于所有卡片之上**：聚焦输入使用独立的 `1600` 区段，高于笔记卡片与获焦卡片；焦点移出容器后立即回到原区段。
+**输入框聚焦时置于所有卡片之上**：聚焦输入使用独立的 `1600` 区段，高于附件卡片与获焦卡片；焦点移出容器后立即回到原区段。
 
-**连线始终在卡片之下**：逻辑连线与笔记连接线都固定渲染在卡片下方（React Flow 关闭 `elevateEdgesOnSelect`，边自身 `zIndex` 保持 0），不得因选中、悬停或被卡片转发层级而显示在卡片上方。
+**连线始终在卡片之下**：所有卡片连接都固定渲染在卡片下方（React Flow 关闭 `elevateEdgesOnSelect`，边自身 `zIndex` 保持 0），不得因选中、悬停或被卡片转发层级而显示在卡片上方。
 
 ### 实现方式
 
@@ -80,17 +87,17 @@
 - `dropUiLayer(key)`：元素卸载时清理记录；
 - `resolveLayerZ(kind, keys)`：按当前顺序给同类元素分配连续 `zIndex`；
 - `setFocusedInput(key | null)` / `getFocusedInput()`：维护唯一的聚焦输入 key 并通知订阅者；Canvas 据此把该输入节点分配到 `focusedInput` 区段；
-- `UI_LAYER_BASE` 固定区段：聊天卡片 `10` 起、猜你想问 `900` 起、笔记卡片 `1000` 起、获焦 / 流式卡片 `1200` 起、分支输入条 `1400` 起、聚焦输入 `1600` 起。卡片内部的浮层（如提问抽屉）随卡片整体层级抬升。
+- `UI_LAYER_BASE` 固定区段：聊天卡片 `10` 起、猜你想问 `900` 起、附件卡片 `1000` 起、获焦 / 流式卡片 `1200` 起、分支输入条 `1400` 起、聚焦输入 `1600` 起。卡片内部的浮层（如提问抽屉）随卡片整体层级抬升。
 
-获焦 / 流式卡片不经过 `bumpUiLayer` 的跨类比较，而是由 `Canvas.tsx` 按 `selectedNodeIds` 与 `status === 'streaming'` 分组：活跃卡片分配到 `activeCard` 区段，未活跃的聊天卡片分配到 `card` 区段、笔记分配到 `note` 区段。这样既保留「同类按置顶序号排序」，又让焦点卡片压过笔记。
+获焦 / 流式卡片不经过 `bumpUiLayer` 的跨类比较，而是由 `Canvas.tsx` 按 `selectedNodeIds` 与 `status === 'streaming'` 分组：活跃卡片分配到 `activeCard` 区段，未活跃的聊天卡片分配到 `card` 区段、附件分配到 `note` 区段。这样既保留「同类按置顶序号排序」，又让焦点卡片压过附件。
 
 新增可重叠的 UI（节点、浮层、抽屉）时，必须接入这套分配器，**禁止**再写死 `zIndex: 10` 之类的常量，否则会出现「新内容被旧内容遮挡」的问题。
 
 ### 当前已接入
 
-- 卡片（`canvas/Canvas.tsx`）：新出现、状态变化、点击、拖动开始时置顶；点击选中或流式输出时进入 `activeCard` 区段（1200 起），高于笔记卡片
-- 笔记卡片（`canvas/Canvas.tsx`）：未获焦时使用笔记区段（1000 起），高于猜你想问；点击获焦后同样进入 `activeCard` 区段
-- 猜你想问与自定义方向输入（`canvas/GhostNode.tsx`、`canvas/GhostInputNode.tsx`）：新显示、展开获焦时置顶，固定使用猜你想问区段（900 起），低于笔记卡片
+- 卡片（`canvas/Canvas.tsx`）：新出现、状态变化、点击、拖动开始时置顶；点击选中或流式输出时进入 `activeCard` 区段（1200 起），高于附件卡片
+- 附件卡片（`canvas/Canvas.tsx`）：未获焦时使用附件区段（1000 起），高于猜你想问；点击获焦后同样进入 `activeCard` 区段
+- 猜你想问与自定义方向输入（`canvas/GhostNode.tsx`、`canvas/GhostInputNode.tsx`）：新显示、展开获焦时置顶，固定使用猜你想问区段（900 起），低于附件卡片
 - 新建分支输入条（`canvas/BranchInputNode.tsx`）：新显示、聚焦时置顶
 - 聚焦输入（`canvas/GhostInputNode.tsx`、`canvas/BranchInputNode.tsx`）：聚焦时调用 `setFocusedInput`，Canvas 分配到 1600 区段；失焦或卸载时清理
 
@@ -136,28 +143,65 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 - 参考资料抽屉自身高度拖拽、空格平移期间同样退化为不透明 `bg-panel`（组件内条件切换）；
 - 暂停态遮罩保留原有的 `bg-panel/55 + backdrop-blur-sm`；设置弹窗保持不透明背景。
 
-## 笔记连接线交互
+## DAG 图模型与上下文
 
-- **连接点位置**：问答卡片在底部工具栏一行、靠近右边框（`ANSWER_LINK_DOT`：`right: 6`、`bottom: 26`）；笔记卡片在标题行最左侧、靠近左边框（`NOTE_LINK_DOT`：`left: 6`、`top: 20`）。
-- **连接点尺寸**：圆点直径随卡片正文字号缩放（`calc(9px * var(--card-font-scale))`）；`answerLinkAnchor` / `noteLinkAnchor` 必须传入同一比例，否则连线端点与视觉圆心会错位。
-- **无方向**：可从任一端拖拽发起，连接只表示关联，不表示父子关系；同一对卡片重复连接时提示「连接已存在」。
-- **同类不连**：问答卡片只能连笔记卡片，笔记卡片只能连问答卡片；拖拽期间只高亮对侧类型的连接点。
-- **吸附**：指针落在可连接卡片的**整张矩形范围内**即吸附到该卡片连接点；同时保留连接点 24px 屏幕距离内的吸附。优先选择指针所在卡片，多张卡片重叠时选择连接点距离最近者。
-- **释放动作**：在目标卡片矩形内松开即建立连接；从问答卡片出发且未命中笔记卡片时，按 `preferences.noteLinkReleaseAction`（或按住 Shift）决定是否新建空白笔记并连接；从笔记卡片出发未命中问答卡片则取消。
-- **悬停 Delete**：悬停连线变强调色；按 `Delete` 删除当前悬停的连线。边的 `id` 直接使用后端连接 `id`（`data.linkId` 同步回传），删除时按真实 id 请求，采用乐观更新，删除后清空 hover 记录。
-- **视觉状态**：空闲态为透明底 + 强调色边框；拖拽期间起点与可连接连接点为实心强调色并带光环/放大；被吸附者光环更明显，动画短促可中断。
-- **颜色与线型**：连线颜色取 `preferences.noteLinkColor`、粗细取 `noteLinkWidth`、线型取 `noteLinkStyle`，设置修改后立即生效；hover 仍使用强调色。
-- **底层渲染**：笔记连接线与逻辑连线一样始终位于卡片之下，不参与卡片动态层级。
+- **权威关系**：`node_edges` 表（`id / project_id / source_id / target_id / created_at`，唯一约束 `project_id + source_id + target_id`）保存全部连接。`parent_id` 只是「主父节点」缓存；旧 `note_links` 表保留用于兼容，不再写入新关系。
+- **建边**：`POST /api/projects/{id}/edges` 校验端点同画布、禁止自环，并从 target 沿出边 BFS 做环检测（`would_create_cycle`）；重复连接幂等返回原记录。`PUT` 全量覆盖（撤销用）先整体校验环，再删除重建，保证失败不部分写入。
+- **主父同步**：`parent_id` 只缓存「chat → chat」的主父关系。新边只在两端都是 chat 且 `target.parent_id` 为空时写入；删除边后 `sync_primary_parent()` 从剩余 chat 入边中选 `created_at + id` 最早的一条，没有则置空；附件目标的 `parent_id` 始终为空，避免附件被当作子卡片影响建议箭头、根卡片判断与停止生成回退。
+- **启动回填**：`db._backfill_node_edges()` 在 `init_db()` 后用 `INSERT OR IGNORE` 从 `parent_id` 与旧 `NoteLink` 回填边，幂等且不覆盖已有连接。
+- **上下文算法**：`context.get_ancestor_chain()` 从当前节点沿入边反向 BFS 收集祖先子图，用 Kahn 拓扑排序（入度 0 先入队，同层按 `created_at + id` 稳定排序），过滤 `node_type == "note"`；最多处理 200 个节点，环数据回退按创建时间排序，不阻塞回答。`build_messages_from_ancestors()` 再拼 system → 各祖先 Q/A → 当前问题。
+- **提交时计算**：连接顺序可以在提交前随时调整；后端在每次 `answer` / `continue` 时按当前边计算上下文。前端在建立 / 删除连接后提示「下次提问会使用新的上下文顺序，可能造成上下文污染」，不弹阻塞框。
+- **删除级联**：删除节点时先删它的全部入/出边；对每个下游 target，若已无入边则递归加入删除队列；仍有其它父节点的保留。附件节点不会被自动级联删除。处理完成后对画布剩余节点重算主父，返回 `deletedIds` 供前端清理。
+- **多起始卡片**：`POST /api/projects/{id}/start-cards` 创建 `parentId=None` 的 chat 卡片；画布初始仍带一个根卡片，但不再假设唯一。画布摘要与自动标题取「最早的 chat 起始卡片」。
+- **导入导出**：`EXPORT_VERSION=2`，导出 `edges` 与 `noteKind`；导入兼容 v1（`parentId` + `links`）与 v2（`edges`），导入时统一做环检测与主父同步。旧 `/links` 接口退化为从边派生的兼容视图。
+
+## 附件卡片类型与画布粘贴
+
+- **类型字段**：`ConversationNode.note_kind`（默认 `text`），仅 `node_type == "note"` 有意义；迁移列由 `db._EXTRA_COLUMNS["nodes"]` 补齐。
+- **类型取值**：blank / text / image / video / audio / file。blank 是「空白附件卡片」，由右键「新建 → 附件卡片」创建，卡片内提供「选择文件」按钮。
+- **创建接口**：`POST /api/projects/{id}/notes` 接收 `noteKind`、`content`、`attachments`。blank / text 不要求附件；其余类型必须且只取 1 个附件，标题默认文件名。默认尺寸：blank / text 320×220、image / video 320×260、audio 320×140、file 320×160。
+- **选择文件**：空白卡片上传附件后调用 `PATCH /api/nodes/{id}`，同时提交 `noteKind`、`attachments` 与标题；后端把 blank 默认尺寸按新类型调整。
+- **重新上传**：非文字附件卡片右键「重新上传」时，`Canvas.tsx` 向 window 分发 `tt:note-reupload`（detail 为 `{ nodeId }`）；`NoteNode` 监听并判断节点 id 后点击隐藏的文件输入框，复用选择文件的上传与 PATCH 流程替换附件，`noteKind` 随新文件类型变化。
+- **Markdown 渲染**：节点新增 `note_markdown`（默认 false），由右键菜单「使用MarkDown格式」切换并持久化。开启后文字附件卡片的只读正文使用 react-markdown + remark-gfm + remark-math + rehype-katex 渲染，支持 LaTeX 公式；双击编辑仍显示原始文本，搜索高亮复用 `remarkSearchFlash`。
+- **画布粘贴**：`Canvas.tsx` 的 window `paste` 监听先判断 `event.target.closest('input, textarea, [contenteditable="true"]')`，输入框内直接返回，交给 `usePasteAttachments()`；画布空白处粘贴文件时以 `parse: false` 上传附件，再按 `attachment.kind` 映射 `noteKind` 创建卡片；纯文本创建 text 附件卡片。多文件按 `NOTE_DEFAULT_WIDTH + 40` 横向错开。
+- **渲染**：`NoteNode` 读取 `node.noteKind`：blank 显示「选择文件」；text 可编辑；image 使用 `<img>` + portal 大图浮层；video / audio 使用原生控件；file 显示文件名、大小、下载与打开。媒体区域无边框、`object-contain` 自适应，卡片尺寸仍可手动缩放。
+- **上下文提示**：附件同时存在入边与出边时，卡片标题下显示「附件内容不进入上下文」；判断读取 `edges`，附件内容永远不会进入 messages。
+- **命名约定**：附件卡片是类型 `note`；界面与文档统一命名为「附件-xx卡片」（如「附件-文字卡片」「附件-视频卡片」），`noteKind` 取小写名称。内部字段保持不变，避免数据库迁移。
+
+## 自动整理（DAG 分层布局）
+
+- 入口：`frontend/src/canvas/layout.ts::computeDagLayout(cards, edges, size, gap, fontScale, collapsedHeight)`。
+- **建图**：以 `edges` 为权威，并用 `parentId` 兜底旧数据；去重后得到 `parentsOf` / `childrenOf`。
+- **分层**：Kahn 拓扑 + `layer = max(parent.layer) + 1`；多根按当前 y/x 排序，全部放在第 0 层并纵向排开。游离节点（无入边也无出边）保持原位，避免独立附件被甩到角落。
+- **层内排序**：按父节点平均中心 y（重心）排序；同一主父下勾选「整理分支到上方」的兄弟排在同层更靠上的位置；再做两轮重心排序降低交叉。
+- **坐标**：层 x = 上一层 x + 该层最大宽度 + `cardGap`；层内从重心最小值开始依次向下堆叠。
+- **碰撞消解**：`resolveOverlaps()` 沿出边把较低节点的全部后代整体下推；ghost 提问区与折叠卡片高度参与矩形计算（附件使用自身宽高）。
+- 附件参与布局；旧的 `followNotesWithLinks()` 已移除，避免附件被移动两次。
+
+## 深色主题令牌
+
+深色主题（`:root, [data-theme="dark"]`）的非强调色为中性灰：`--bg-canvas #0a0a0b`、`--bg-panel #121213`、`--bg-card #171718`、`--bg-elevated #1e1e20`、`--border-subtle #2a2a2d`、`--border-strong #3b3b40`、`--text-primary #ededed`、`--text-body #c8c8c8`、`--text-muted #8a8a8a`、`--edge #454549`、`--dot-color #2e2e31`。强调色仍由 `--theme-hue` 派生；浅色主题不变。默认连线颜色同步为 `#454549`（后端 `DEFAULT_EDGE_COLOR` / `DEFAULT_NOTE_LINK_COLOR` 与前端默认偏好保持一致）。
+
+## 卡片连接交互
+
+- **连接点**：每张卡片（对话 / 附件）顶部左右各有一个实心圆点，尺寸 `12px * var(--card-font-scale)`，左右内缩 `8px`、距顶 `10px`；`ConnectionDots` 同时渲染四个不可见锚点（左/右各一个 source + target）供 React Flow 计算端点。
+- **双向拖拽**：任意卡片的任意圆点都能发起拖拽；指针进入另一张卡片矩形或靠近其圆点 24px 时吸附到最近的一侧圆点。折叠卡片同样有连接点，可作为起点与目标。
+- **同一对卡片一条连接**：拖拽起点 → 释放目标决定方向；若该对卡片已存在连接（任意方向），再拖一次即删除，不新增反向重复边。后端 `create_edge()` 也按无序对做幂等，导入/同步的重复反向连接会按环处理。
+- **方向箭头**：`ConnectionEdge` 用 `getPointAtLength(length / 2)` 计算路径中点与切线，在非「附件 ↔ 附件」连接上绘制小三角，指向 target。
+- **统一渲染**：所有边来自 `state.edges`，使用 `connection` 边类型；建议箭头（ghost）使用 `ghost` 虚线边。不同卡片类型不再有主链/分支/母线或独立附件连线样式。
+- **颜色与线型**：颜色取 `preferences.edgeColor`、粗细取 `edgeWidth`、线型取 `noteLinkStyle`（curved / orthogonal，默认 orthogonal）。旧 `noteLinkWidth` / `noteLinkColor` / `noteLinkReleaseAction` 不再参与渲染与设置 UI。
+- **悬停 Delete**：悬停连线变强调色；按 `Delete` 删除当前悬停的连线。边的 `id` 直接使用后端连接 `id`（`data.linkId` 回传）。
+- **底层渲染**：所有卡片连接始终位于卡片之下，不参与卡片动态层级。
 
 ## 卡片字号缩放约定
 
 - **两个变量**：`--card-font-size` 控制卡片正文；`--card-font-scale = cardFontSize / 14` 控制所有固定像素元素（`applyTheme` 写入）。
-- **不只是文字**：卡片内的图标、图标按钮、附件标签、辅助小字、思考过程、停止 / 重试 / 暂停按钮、提交按钮、笔记卡片标题按钮都必须用该比例缩放，禁止只放大正文。
+- **不只是文字**：卡片内的图标、图标按钮、附件标签、辅助小字、思考过程、停止 / 重试 / 暂停按钮、提交按钮、附件卡片标题按钮都必须用该比例缩放，禁止只放大正文。
 - **工具类**：文本用 `.card-scale-11` / `.card-scale-12` / `.card-scale-13`；图标用 `.card-scale-icon`（14px 基准）/ `.card-scale-icon-sm`（12px 基准）；IconButton 自带 `.card-icon-button`，其 SVG 自动缩放。其它尺寸写 `calc(Npx * var(--card-font-scale))`。
 - **输入区**：元问题卡片、提问抽屉、自定义方向、分支输入条的 textarea 字号统一取 `var(--card-font-size)`；输入框内的工具栏按钮与附件标签同步缩放。
 - **提问抽屉高度**：只读与编辑态都不固定高度、不出现滚动条；抽屉以 `bottom-full` 为锚点，内容越多越向上扩展，底边保持不动。
 - **提示位置**：PDF 页数、模型能力等红色提示统一放在提交按钮左侧，不放在左侧操作组。
-- **连接点**：笔记连接点直径随字号缩放，连线端点函数必须传入相同比例。
+- **连接点**：所有卡片连接点直径随字号缩放，连线端点函数必须传入相同比例。
 
 ## 模态标记
 
@@ -169,10 +213,10 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 | --- | --- |
 | `Space` + 左键拖动 | 平移画布（任意位置，包括卡片文字和未聚焦输入框） |
 | 鼠标中键拖动 | 平移画布 |
-| 滚轮 | 指针位于卡片正文、思考过程、笔记正文等 `.nowheel` 区域时滚动该区域内容，其余区域缩放画布；按住 Space 时滚轮一律缩放画布。仅当「设置 → 画布 → 指针 → 触摸板逻辑」选择「触摸板（实验性）」时启用触控板手势：双指滑动平移画布、双指捏合缩放画布（指针位于可滚动区域时保留原生滚动，捏合始终缩放）；按住 Space 时双指滑动一律平移画布，捏合与鼠标滚轮仍缩放。一次连续手势内判定固定，指针经过卡片或猜你想问不会切换行为；平移与缩放按帧插值，中途变向立即跟随；松手后是否滑行遵循「设置 → 显示 → 画布拖动惯性」；横向滑动不会触发浏览器前进 / 后退手势。默认「鼠标」模式保持标准滚轮行为 |
+| 滚轮 | 指针位于卡片正文、思考过程、附件正文等 `.nowheel` 区域时滚动该区域内容，其余区域缩放画布；按住 Space 时滚轮一律缩放画布。仅当「设置 → 画布 → 指针 → 触摸板逻辑」选择「触摸板（实验性）」时启用触控板手势：双指滑动平移画布、双指捏合缩放画布（指针位于可滚动区域时保留原生滚动，捏合始终缩放）；按住 Space 时双指滑动一律平移画布，捏合与鼠标滚轮仍缩放。一次连续手势内判定固定，指针经过卡片或猜你想问不会切换行为；平移与缩放按帧插值，中途变向立即跟随；松手后是否滑行遵循「设置 → 显示 → 画布拖动惯性」；横向滑动不会触发浏览器前进 / 后退手势。默认「鼠标」模式保持标准滚轮行为 |
 | `Esc` | 按 LIFO 顺序关闭最后打开的浮层 / 抽屉 |
-| `Tab`（仅笔记正文编辑中） | 插入 4 个空格 |
-| `Delete` | 删除当前选中的卡片（元问题卡片除外） |
+| `Tab`（仅附件正文编辑中） | 插入 4 个空格 |
+| `Delete` | 删除当前选中的卡片（含起始卡片） |
 | `Ctrl/Cmd + Z` | 撤销当前画布的上一步操作（含卡片尺寸修改） |
 | `Ctrl/Cmd + S` | 保存当前画布 |
 
@@ -190,12 +234,15 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 ## 文件输入
 
 - **kind 分类**：`backend/app/services/attachments.py::_kind_of` 按 MIME 与扩展名判定 `image` / `text` / `pdf` / `video` / `audio` / `other`；图片使用 MIME 白名单，视频 / 音频 / 文本使用扩展名白名单。
+- **上传大小**：`config.MAX_UPLOAD_MB`（环境变量 `MAX_UPLOAD_MB`，默认 20，1024 进制）同时约束普通上传与桌面链接附件；前端从 `GET /api/settings` 的 `maxUploadMb` 读取并提前提示。
+- **链接附件（桌面端）**：仅当 `ALLOW_LOCAL_FILE_LINKS` 为真（设置了 `TREE_THINKING_DATA_DIR` 的桌面模式默认开启）时，`POST /api/attachments/link` 接受绝对路径，校验文件存在与大小后只写旁挂 JSON（`localPath`、`linked=True`），不复制文件本体；`file_path()` 优先读取 `localPath`。服务器模式返回 403。画布保存与导出只包含附件元数据，不内嵌文件内容。
 - **provider 匹配注入**：附件元数据 `provider` 记录解析方（`ark` / `deepseek`，未解析为 `null`）；`build_message_parts(node, provider)` 遇到 `meta.provider` 与当前服务商不一致时跳过该附件（附件本身仍保留），避免把无效 `fileId` 传给模型。文本附件不区分服务商，始终按文本注入（单文件 20000 字符、合计 60000 字符上限）。
 - **ark 注入**：图片 / 视频 / 音频 / PDF 上传到 Files API（`POST {base_url}/files`，Bearer Key，`purpose=user_data`），轮询 `GET {base_url}/files/{id}` 直到 `status=active` 才保存 `fileId`（最长约 60 秒，失败只记日志并保留附件）。注入内容块为 `image_url` / `video_url` / `input_audio` / `file`，均只带 `file_id`；联网的 Responses 路径只有 PDF 转 `input_file`，其它附件类型跳过。
 - **DeepSeek 与 OpenAI 兼容**：DeepSeek 继续用 Files API（`purpose=text_recognition`）解析 PDF / Office；OpenAI 兼容保持图片 / 文本注入。
 - **附件回读**：`GET /api/attachments/{id}` 对 `pdf` / `image` / `text` / `video` / `audio` 返回 `Content-Disposition: inline`（中文文件名用 RFC 5987 `filename*` 编码），其它类型按 `attachment` 下载；前端 `window.open` 后由浏览器直接预览，避免被下载器按附件捕获。
 - **PDF 页数提示**：上传接口的 `AttachmentDTO` 返回 `pageCount`（非 PDF 为 `null`）；前端 `PdfPageWarning`（`canvas/AttachmentComposer.tsx`）在任一 PDF `> 30` 页或合计 `> 30` 页时提示；总页数或单个 PDF `> 100` 页时提示「pdf页数过多，可能超出模型上下文」。提示统一放在提交按钮左侧（`PdfPageWarning` 与 `ArkCapabilityWarning` 同组），四个输入位置（元问题卡片、提问抽屉、自定义方向、分支输入条）保持一致。
 - **Files API 过期**：方舟文件默认保存 7 天（1–30 天可在方舟控制台配置）；`fileId` 与 API Key / 账号绑定，更换 Key 或账号后旧 `fileId` 可能失效，需要重新上传附件。
+- **延迟解析**：上传接口 `POST /api/attachments` 接收 `parse: bool = Form(True)`；`save_upload(..., parse=False)` 只写本地文件与旁挂 JSON，`parsed=False`、`provider=None`。提交回答时 `answer_node` / `continue_answer` 先调用 `ensure_parsed_for_nodes(db, ancestors + [current], runtime)`：已有 `fileId` 或 `parsed=True` 直接跳过，按 provider / kind / ext 选择 `upload_ark_file` 或 `parse_document`，成功后回写旁挂 JSON 与节点 `attachments`；失败只记日志，不阻塞回答。附件附件不进入上下文，因此永远不会触发外部解析。
 
 ## 搜索结果与引用角标展示约定
 
@@ -227,7 +274,7 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 
 ## 下拉框统一约定
 
-- **统一形态**：所有下拉框（服务商、释放连线动作等）都使用毛玻璃浮层，不再使用原生 `<select>`；列表容器样式与模型候选浮层一致（`glass-surface` + `rounded-lg` + `border-subtle` + `shadow-xl`）。
+- **统一形态**：所有下拉框（服务商等）都使用毛玻璃浮层，不再使用原生 `<select>`；列表容器样式与模型候选浮层一致（`glass-surface` + `rounded-lg` + `border-subtle` + `shadow-xl`）。
 - **复用实现**：使用 `SettingsDialog.tsx` 的 `SelectRow`（只读下拉）与 `ModelPicker`（可输入模型选择），二者共用 `useFloatingMenu` 处理定位与收起，不要各自重写。
 - **定位与收起**：浮层使用 `fixed` 定位并按触发元素 `getBoundingClientRect()` 计算坐标，避免被设置弹窗的滚动容器裁剪；下方空间不足时向上展开。页面滚动、窗口缩放、点击外部或失焦时收起，浮层内部滚动不触发收起。
 - **显示项数可调**：`SelectRow` 与 `ModelPicker` 均提供 `visibleCount` 参数（默认 9 项），高度按 `visibleCount * 32 + 8` 估算并与可用空间取小；选项较多时由浮层内部滚动。
@@ -241,7 +288,7 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 - **新用户初始化**：注册时先 `db.flush()` 取得用户主键，再写入空的 `UserSetting` 行，避免在未 flush 时使用 `user.id`（此时仍为 `None`）。
 - **恢复默认**：`settings.reset()` 遍历设置列，跳过 `id` / `user_id` / `updated_at` 与三个 Key 字段，其余置 `None`；新增设置列会自动纳入重置，不需要改代码。
 - **浏览器缓存**：前端不得把 Key 或敏感设置写入 `localStorage` / `sessionStorage`；目前仅「已看过开发中提示」标记使用 `localStorage`，Mock 模式在 `sessionStorage` 中只保存脱敏 Key。
-- **数据外发**：仅在回答、联网搜索、文档解析时向当前服务商发送「根 → 当前节点」上下文与所选附件；不得发送其他账号数据、未选中服务商的 Key 与配置。新增任何外部请求都必须按此边界审查。
+- **数据外发**：仅在回答、联网搜索、文档解析时向当前服务商发送「全部递归祖先 → 当前节点」的上下文与所选附件；不得发送其他账号数据、未选中服务商的 Key 与配置。新增任何外部请求都必须按此边界审查。
 
 ### server 代码边界
 

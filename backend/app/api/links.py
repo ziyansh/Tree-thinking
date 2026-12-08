@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 
 from app.api.projects import _get_project_or_404
 from app.db import get_db
-from app.models import ConversationNode, NoteLink, User
+from app.models import ConversationNode, NodeEdge, NoteLink, User
 from app.schemas import NoteLinkCreate, NoteLinkOut, NoteLinksSync
 from app.services.auth import require_user
+from app.services.graph import create_edge, project_edges
 
 router = APIRouter(prefix="/api/projects", tags=["links"])
 
@@ -49,6 +50,28 @@ def _project_links(db: Session, project_id: str) -> list[NoteLink]:
     )
 
 
+def _derived_links(db: Session, project_id: str) -> list[dict]:
+    """从通用边派生旧版笔记连接视图（chat -> note）。"""
+    edges = project_edges(db, project_id)
+    node_types = {
+        node.id: node.node_type
+        for node in db.scalars(
+            select(ConversationNode).where(ConversationNode.project_id == project_id)
+        ).all()
+    }
+    return [
+        {
+            "id": edge.id,
+            "projectId": project_id,
+            "answerNodeId": edge.source_id,
+            "noteNodeId": edge.target_id,
+        }
+        for edge in edges
+        if node_types.get(edge.source_id) == "chat"
+        and node_types.get(edge.target_id) == "note"
+    ]
+
+
 @router.get("/{project_id}/links")
 def list_links(
     project_id: str,
@@ -57,7 +80,7 @@ def list_links(
 ) -> list[dict]:
     """列出画布的全部笔记连接。"""
     _get_project_or_404(db, project_id, user)
-    return [_link_dto(link) for link in _project_links(db, project_id)]
+    return _derived_links(db, project_id)
 
 
 @router.post("/{project_id}/links")
@@ -87,6 +110,8 @@ def create_link(
         note_node_id=note.id,
     )
     db.add(link)
+    # 兼容旧笔记连接 API：同时维护通用边
+    create_edge(db, project_id, answer, note)
     db.commit()
     db.refresh(link)
     return _link_dto(link)
@@ -101,9 +126,31 @@ def delete_link(
 ) -> dict:
     """删除一条连接。"""
     _get_project_or_404(db, project_id, user)
+    # 新前端使用通用边 id；旧客户端仍可能传 NoteLink id
+    edge = db.get(NodeEdge, link_id)
+    if edge is not None and edge.project_id == project_id:
+        db.execute(
+            delete(NoteLink).where(
+                NoteLink.project_id == project_id,
+                NoteLink.answer_node_id == edge.source_id,
+                NoteLink.note_node_id == edge.target_id,
+            )
+        )
+        db.delete(edge)
+        db.commit()
+        return {"ok": True}
+
     link = db.get(NoteLink, link_id)
     if link is None or link.project_id != project_id:
         raise HTTPException(status_code=404, detail="连接不存在")
+    # 同步删除通用边
+    db.execute(
+        delete(NodeEdge).where(
+            NodeEdge.project_id == project_id,
+            NodeEdge.source_id == link.answer_node_id,
+            NodeEdge.target_id == link.note_node_id,
+        )
+    )
     db.delete(link)
     db.commit()
     return {"ok": True}
@@ -130,7 +177,20 @@ def sync_links(
         seen.add(key)
         pairs.append(key)
 
+    old_pairs = [
+        (link.answer_node_id, link.note_node_id)
+        for link in _project_links(db, project_id)
+    ]
     db.execute(delete(NoteLink).where(NoteLink.project_id == project_id))
+    # 只删除旧 NoteLink 对应的通用边，保留其它通用连接
+    for answer_id, note_id in old_pairs:
+        db.execute(
+            delete(NodeEdge).where(
+                NodeEdge.project_id == project_id,
+                NodeEdge.source_id == answer_id,
+                NodeEdge.target_id == note_id,
+            )
+        )
     links = [
         NoteLink(
             project_id=project_id,
@@ -140,6 +200,12 @@ def sync_links(
         for answer_id, note_id in pairs
     ]
     db.add_all(links)
+    # 旧 API 全量覆盖后，重新建立对应的通用边
+    for answer_id, note_id in pairs:
+        answer = db.get(ConversationNode, answer_id)
+        note = db.get(ConversationNode, note_id)
+        if answer is not None and note is not None:
+            create_edge(db, project_id, answer, note)
     db.commit()
     for link in links:
         db.refresh(link)

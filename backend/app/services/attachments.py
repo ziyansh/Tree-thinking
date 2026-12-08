@@ -21,8 +21,8 @@ from pypdf import PdfReader
 from app import config
 from app.services import auth
 
-# 单文件最大 20MB
-MAX_FILE_BYTES = 20 * 1024 * 1024
+# 单文件最大字节数：由后端环境变量 MAX_UPLOAD_MB 控制，默认 20MB（1024 进制）
+MAX_FILE_BYTES = max(1, int(config.MAX_UPLOAD_MB)) * 1024 * 1024
 # 单个节点最多 10 个附件
 MAX_FILES_PER_NODE = 10
 # 单个文本附件最多注入 20000 字符
@@ -194,9 +194,13 @@ async def upload_ark_file(
 
 
 async def save_upload(
-    file: UploadFile, user=None, runtime: dict | None = None
+    file: UploadFile, user=None, runtime: dict | None = None, parse: bool = True
 ) -> dict:
-    """分块读取并保存上传文件，返回元数据（含访问地址与归属）。"""
+    """分块读取并保存上传文件，返回元数据（含访问地址与归属）。
+
+    parse=False 时只保存本地文件与元数据，不调用外部 Files API；
+    外部解析延迟到提交提问时由 ensure_parsed_for_nodes() 完成。
+    """
     chunks: list[bytes] = []
     size = 0
     while True:
@@ -206,7 +210,10 @@ async def save_upload(
         size += len(chunk)
         # 超过上限直接拒绝，避免把超大文件写进磁盘
         if size > MAX_FILE_BYTES:
-            raise HTTPException(status_code=400, detail="附件大小不能超过 20MB")
+            raise HTTPException(
+                status_code=400,
+                detail=f"附件大小不能超过 {config.MAX_UPLOAD_MB}MB",
+            )
         chunks.append(chunk)
 
     attachment_id = uuid.uuid4().hex
@@ -237,11 +244,11 @@ async def save_upload(
     # 附件解析：ark 用 Files API；DeepSeek 走 OCR；其它服务商只保存
     provider = (runtime or {}).get("provider")
     file_id = None
-    if provider == "ark" and kind in ARK_UPLOAD_KINDS:
+    if parse and provider == "ark" and kind in ARK_UPLOAD_KINDS:
         file_id = await upload_ark_file(payload, name, runtime)
         if file_id:
             meta["provider"] = "ark"
-    elif ext.lower() in PARSE_EXTENSIONS:
+    elif parse and ext.lower() in PARSE_EXTENSIONS:
         file_id = await parse_document(payload, name, runtime)
         if file_id:
             meta["provider"] = "deepseek"
@@ -249,6 +256,76 @@ async def save_upload(
         meta["fileId"] = file_id
     meta["parsed"] = bool(file_id)
 
+    (config.UPLOAD_DIR / f"{attachment_id}.json").write_text(
+        json.dumps(meta, ensure_ascii=False), encoding="utf-8"
+    )
+    return {**meta, "url": f"/api/attachments/{attachment_id}"}
+
+
+async def save_link(
+    raw_path: str,
+    name: str = "",
+    mime: str = "",
+    user=None,
+    runtime: dict | None = None,
+    parse: bool = True,
+) -> dict:
+    """登记桌面端本地文件为链接附件：只写元数据，不复制文件本体。
+
+    仅允许绝对路径的真实文件；大小上限与普通上传一致。
+    parse=True 时按设置立即调用外部 Files API，否则提交提问时再解析。
+    """
+    source = Path(raw_path).expanduser()
+    if not source.is_absolute():
+        raise HTTPException(status_code=400, detail="链接附件必须是绝对路径")
+    try:
+        source = source.resolve(strict=True)
+    except OSError:
+        raise HTTPException(status_code=400, detail="本地文件不存在")
+    if not source.is_file():
+        raise HTTPException(status_code=400, detail="链接附件必须是文件")
+    size = source.stat().st_size
+    if size > MAX_FILE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"附件大小不能超过 {config.MAX_UPLOAD_MB}MB",
+        )
+
+    attachment_id = uuid.uuid4().hex
+    display_name = (name or "").strip() or source.name
+    ext = re.sub(r"[^0-9A-Za-z.]", "", source.suffix)[:10]
+    kind = _kind_of(display_name, mime)
+    meta = {
+        "id": attachment_id,
+        "name": display_name,
+        "mime": mime,
+        "size": size,
+        "kind": kind,
+        "ext": ext,
+        "pageCount": pdf_page_count(source.read_bytes()) if kind == "pdf" else None,
+        "provider": None,
+        "owner_id": _owner_of(user),
+        # 桌面端软链接：只记录原始绝对路径，不复制文件
+        "localPath": str(source),
+        "linked": True,
+    }
+
+    # 与普通上传一致：开启自动解析时立即调用外部 Files API
+    provider = (runtime or {}).get("provider")
+    file_id = None
+    if parse and provider == "ark" and kind in ARK_UPLOAD_KINDS:
+        file_id = await upload_ark_file(source.read_bytes(), display_name, runtime)
+        if file_id:
+            meta["provider"] = "ark"
+    elif parse and ext.lower() in PARSE_EXTENSIONS:
+        file_id = await parse_document(source.read_bytes(), display_name, runtime)
+        if file_id:
+            meta["provider"] = "deepseek"
+    if file_id:
+        meta["fileId"] = file_id
+    meta["parsed"] = bool(file_id)
+
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     (config.UPLOAD_DIR / f"{attachment_id}.json").write_text(
         json.dumps(meta, ensure_ascii=False), encoding="utf-8"
     )
@@ -285,12 +362,74 @@ def resolve_ids(ids: list[str], user=None) -> list[dict]:
 
 
 def file_path(meta: dict) -> Path | None:
-    """由元数据得到磁盘路径；ext 含路径分隔符或文件不存在时返回 None。"""
+    """由元数据得到磁盘路径；链接附件读取原始路径，其余读取上传目录。"""
+    local_path = meta.get("localPath")
+    if isinstance(local_path, str) and local_path and config.ALLOW_LOCAL_FILE_LINKS:
+        path = Path(local_path)
+        return path if path.is_file() else None
     ext = str(meta.get("ext") or "")
     if "/" in ext or "\\" in ext:
         return None
     path = config.UPLOAD_DIR / f"{meta.get('id')}{ext}"
     return path if path.is_file() else None
+
+
+async def ensure_parsed(meta: dict, runtime: dict | None = None) -> dict:
+    """确保单个附件已完成外部解析；已解析或文件缺失时直接返回。"""
+    if meta.get("fileId") or meta.get("parsed"):
+        return meta
+    path = file_path(meta)
+    if path is None:
+        return meta
+
+    provider = (runtime or {}).get("provider")
+    kind = meta.get("kind")
+    ext = str(meta.get("ext") or "").lower()
+    try:
+        payload = path.read_bytes()
+    except OSError:
+        logging.warning("读取附件失败，跳过解析：%s", meta.get("id"))
+        return meta
+
+    file_id = None
+    if provider == "ark" and kind in ARK_UPLOAD_KINDS:
+        file_id = await upload_ark_file(payload, meta.get("name") or "", runtime)
+    elif ext in PARSE_EXTENSIONS:
+        file_id = await parse_document(payload, meta.get("name") or "", runtime)
+
+    if file_id:
+        meta["fileId"] = file_id
+        meta["provider"] = provider
+        meta["parsed"] = True
+    else:
+        meta["parsed"] = False
+
+    attachment_id = str(meta.get("id") or "")
+    if attachment_id:
+        sidecar = config.UPLOAD_DIR / f"{attachment_id}.json"
+        sidecar.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return meta
+
+
+async def ensure_parsed_for_nodes(db, nodes, runtime: dict | None = None) -> None:
+    """提交前批量解析节点附件；只处理未解析项，失败降级不阻塞。"""
+    changed_nodes = []
+    for node in nodes:
+        items = _attachment_items(node)
+        if not items:
+            continue
+        changed = False
+        for meta in items:
+            before = (meta.get("fileId"), meta.get("parsed"))
+            await ensure_parsed(meta, runtime)
+            after = (meta.get("fileId"), meta.get("parsed"))
+            if after != before:
+                changed = True
+        if changed:
+            node.attachments = json.dumps(items, ensure_ascii=False)
+            changed_nodes.append(node)
+    if changed_nodes:
+        db.commit()
 
 
 def _attachment_items(node) -> list[dict]:

@@ -74,6 +74,8 @@ AUTH_COOKIE_SECURE=true
 DB_PATH=/var/lib/tree-thinking/app.db
 # Attachment upload directory (absolute path)
 UPLOAD_DIR=/var/lib/tree-thinking/uploads
+# Single-file upload limit in MB (binary units); default 20
+MAX_UPLOAD_MB=20
 # Extra origins allowed to call the API directly; unnecessary when same-origin through Nginx
 ALLOWED_ORIGINS=https://tree.example.com
 
@@ -91,6 +93,7 @@ Variable reference:
 | `AUTH_COOKIE_SECURE` | Defaults to `true` | Sends the session cookie over HTTPS only; set `false` only for plain-HTTP local debugging |
 | `DB_PATH` | No | SQLite file path, default `backend/data/app.db`; relative paths resolve against the repository root |
 | `UPLOAD_DIR` | No | Attachment directory, default `backend/data/uploads` |
+| `MAX_UPLOAD_MB` | No | Single-file upload limit in MB (binary units), default `20` |
 | `ALLOWED_ORIGINS` | No | Additional allowed origins, comma-separated |
 | `DEEPSEEK_*` / `OPENAI_*` / `ARK_*` / `THINKING_ENABLED` / `SUGGESTION_COUNT` | No | **Local mode only**; server mode ignores these values, and each account configures its own keys and model parameters in Settings |
 

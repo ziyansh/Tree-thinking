@@ -4,9 +4,7 @@ import { ChevronDown, RotateCcw, X } from 'lucide-react'
 import { api } from '../api/client'
 import type {
   CanvasStyle,
-  ConnectionStyle,
   ModelProvider,
-  NoteLinkReleaseAction,
   NoteLinkStyle,
   PointerMode,
   ReasoningEffort,
@@ -81,7 +79,6 @@ interface SettingsForm {
   arkModel: string
   suggestionCount: number
   cardGap: number
-  connectionStyle: ConnectionStyle
   doubleClickMs: number
   dragDriftDelayMs: number
   dragDriftDistance: number
@@ -93,15 +90,14 @@ interface SettingsForm {
   edgeWidth: number
   edgeColor: string
   noteLinkStyle: NoteLinkStyle
-  noteLinkWidth: number
-  noteLinkColor: string
-  noteLinkReleaseAction: NoteLinkReleaseAction
   themeMode: ThemeMode
   timeFormat: TimeFormat
   canvasStyle: CanvasStyle
   panInertiaEnabled: boolean
   panInertiaCoefficient: number
   searchLimit: number
+  /** 黏贴文件时立即上传并调用 Files API 解析；关闭时提交提问后才解析 */
+  autoParseAttachments: boolean
 }
 
 /** 用后端设置初始化表单（apiKey 始终留空） */
@@ -128,7 +124,6 @@ function fromSettings(data: SettingsDTO): SettingsForm {
     arkModel: data.arkModel ?? '',
     suggestionCount: data.suggestionCount,
     cardGap: data.cardGap,
-    connectionStyle: data.connectionStyle,
     doubleClickMs: data.doubleClickMs,
     dragDriftDelayMs: data.dragDriftDelayMs,
     dragDriftDistance: data.dragDriftDistance,
@@ -140,9 +135,6 @@ function fromSettings(data: SettingsDTO): SettingsForm {
     edgeWidth: data.edgeWidth,
     edgeColor: data.edgeColor,
     noteLinkStyle: data.noteLinkStyle ?? 'orthogonal',
-    noteLinkWidth: data.noteLinkWidth ?? 1.5,
-    noteLinkColor: data.noteLinkColor ?? '#3a3f4a',
-    noteLinkReleaseAction: data.noteLinkReleaseAction ?? 'none',
     themeMode: data.themeMode,
     timeFormat: data.timeFormat,
     canvasStyle: data.canvasStyle,
@@ -150,6 +142,7 @@ function fromSettings(data: SettingsDTO): SettingsForm {
     panInertiaCoefficient: data.panInertiaCoefficient,
     // 旧配置的 0 表示「不设限」，新版本最小为 1，统一按 50 展示与保存
     searchLimit: data.searchLimit === 0 ? 50 : data.searchLimit,
+    autoParseAttachments: data.autoParseAttachments ?? false,
   }
 }
 
@@ -809,7 +802,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     arkModel: '',
     suggestionCount: 3,
     cardGap: 80,
-    connectionStyle: 'direct',
     doubleClickMs: 300,
     dragDriftDelayMs: 0,
     dragDriftDistance: 10,
@@ -819,17 +811,15 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     undoSteps: 10,
     themeHue: 173,
     edgeWidth: 1.5,
-    edgeColor: '#3a3f4a',
+    edgeColor: '#454549',
     noteLinkStyle: 'orthogonal',
-    noteLinkWidth: 1.5,
-    noteLinkColor: '#3a3f4a',
-    noteLinkReleaseAction: 'none',
     themeMode: 'system',
     timeFormat: '24h',
     canvasStyle: 'none',
     panInertiaEnabled: false,
     panInertiaCoefficient: 0.5,
     searchLimit: 50,
+    autoParseAttachments: false,
   })
 
   // 火山方舟模型候选：接口返回全部模型，过滤后格式化为易读名称
@@ -940,7 +930,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
         arkModel: form.arkModel,
         suggestionCount: form.suggestionCount,
         cardGap: form.cardGap,
-        connectionStyle: form.connectionStyle,
         doubleClickMs: form.doubleClickMs,
         dragDriftDelayMs: form.dragDriftDelayMs,
         dragDriftDistance: form.dragDriftDistance,
@@ -952,15 +941,13 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
         edgeWidth: form.edgeWidth,
         edgeColor: form.edgeColor,
         noteLinkStyle: form.noteLinkStyle,
-        noteLinkWidth: form.noteLinkWidth,
-        noteLinkColor: form.noteLinkColor,
-        noteLinkReleaseAction: form.noteLinkReleaseAction,
         themeMode: form.themeMode,
         timeFormat: form.timeFormat,
         canvasStyle: form.canvasStyle,
         panInertiaEnabled: form.panInertiaEnabled,
         panInertiaCoefficient: form.panInertiaCoefficient,
         searchLimit: form.searchLimit,
+        autoParseAttachments: form.autoParseAttachments,
       }
       if (form.apiKey.trim()) patch.apiKey = form.apiKey.trim()
       if (form.openaiApiKey.trim()) patch.openaiApiKey = form.openaiApiKey.trim()
@@ -1395,6 +1382,19 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                           max={6}
                         />
                       </Row>
+
+                      <Row
+                        label="黏贴时自动上传解析文件"
+                        hint="自动上传文件可能造成上传即付费；关闭时提交提问后才调用 Files API 解析"
+                      >
+                        <Toggle
+                          label="黏贴时自动上传解析文件"
+                          checked={form.autoParseAttachments}
+                          onChange={(autoParseAttachments) =>
+                            setForm({ ...form, autoParseAttachments })
+                          }
+                        />
+                      </Row>
                     </Section>
                   </>
                 )}
@@ -1402,20 +1402,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                 {activeTab === 'canvas' && (
                   <>
                     <Section title="布局">
-                      <Row
-                        label="连接方式"
-                        hint="直接分支从父卡片上/下边中点连到子卡片；共用母线由全部子分支共享一条母线"
-                      >
-                        <ChoiceGroup
-                          value={form.connectionStyle}
-                          options={[
-                            { value: 'direct', label: '直接分支' },
-                            { value: 'bus', label: '共用母线' },
-                          ]}
-                          onChange={(connectionStyle) => setForm({ ...form, connectionStyle })}
-                        />
-                      </Row>
-
                       <Row label="卡片间距" hint="新建子卡片与自动整理共用；默认 80，范围 16–1200">
                         <SliderNumber
                           value={form.cardGap}
@@ -1514,58 +1500,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       </Row>
                     </Section>
 
-                    <Section title="笔记卡片">
-                      <Row
-                        label="笔记卡片连线样式"
-                        hint="仅作用于笔记卡片连接线；默认直角线"
-                      >
-                        <ChoiceGroup
-                          value={form.noteLinkStyle}
-                          options={[
-                            { value: 'curved', label: '曲线' },
-                            { value: 'orthogonal', label: '直角线' },
-                          ]}
-                          onChange={(noteLinkStyle) => setForm({ ...form, noteLinkStyle })}
-                        />
-                      </Row>
-
-                      <Row label="笔记卡片连线粗细" hint="0.5–12，步长 0.5；仅作用于笔记卡片连接线">
-                        <SliderNumber
-                          value={form.noteLinkWidth}
-                          onChange={(noteLinkWidth) => setForm({ ...form, noteLinkWidth })}
-                          min={0.5}
-                          max={12}
-                          step={0.5}
-                        />
-                      </Row>
-
-                      <Row label="笔记卡片连线颜色" hint="所有笔记卡片连线统一使用该颜色">
-                        <ColorField
-                          ariaLabel="笔记卡片连线颜色"
-                          value={form.noteLinkColor}
-                          onChange={(noteLinkColor) => setForm({ ...form, noteLinkColor })}
-                        />
-                      </Row>
-
-                      <Row
-                        label="释放连线动作"
-                        hint="从回答卡片连接点拖出的连线在空白处释放时的行为；默认无动作"
-                      >
-                        <SelectRow
-                          ariaLabel="释放连线动作"
-                          value={form.noteLinkReleaseAction}
-                          options={[
-                            { value: 'none', label: '无动作' },
-                            { value: 'shift-note', label: '按住 Shift 创建空白笔记' },
-                            { value: 'note', label: '创建空白笔记' },
-                          ]}
-                          onChange={(noteLinkReleaseAction) =>
-                            setForm({ ...form, noteLinkReleaseAction })
-                          }
-                        />
-                      </Row>
-                    </Section>
-
                     <Section title="保存">
                       <Row label="自动保存间隔" hint="分钟；默认 5，填写 0 表示关闭自动保存">
                         <NumberInput
@@ -1624,7 +1558,15 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                     </Section>
 
                     <Section title="连线">
-                      <Row label="回答连线粗细" hint="0.5–12，步长 0.5">
+                      <Row label="连线颜色" hint="所有卡片连线统一使用该颜色">
+                        <ColorField
+                          ariaLabel="连线颜色"
+                          value={form.edgeColor}
+                          onChange={(edgeColor) => setForm({ ...form, edgeColor })}
+                        />
+                      </Row>
+
+                      <Row label="连线粗细" hint="0.5–12，步长 0.5">
                         <SliderNumber
                           value={form.edgeWidth}
                           onChange={(edgeWidth) => setForm({ ...form, edgeWidth })}
@@ -1634,15 +1576,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                         />
                       </Row>
 
-                      <Row label="回答连线颜色" hint="所有回答卡片连线统一使用该颜色">
-                        <ColorField
-                          ariaLabel="回答连线颜色"
-                          value={form.edgeColor}
-                          onChange={(edgeColor) => setForm({ ...form, edgeColor })}
-                        />
-                      </Row>
-
-                      <Row label="笔记卡片连线样式" hint="仅作用于笔记卡片连接线；默认直角线">
+                      <Row label="连线样式" hint="所有卡片连线统一使用该样式；默认直角线">
                         <ChoiceGroup
                           value={form.noteLinkStyle}
                           options={[
@@ -1650,16 +1584,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                             { value: 'orthogonal', label: '直角线' },
                           ]}
                           onChange={(noteLinkStyle) => setForm({ ...form, noteLinkStyle })}
-                        />
-                      </Row>
-
-                      <Row label="笔记卡片连线粗细" hint="0.5–12，步长 0.5；仅作用于笔记卡片连接线">
-                        <SliderNumber
-                          value={form.noteLinkWidth}
-                          onChange={(noteLinkWidth) => setForm({ ...form, noteLinkWidth })}
-                          min={0.5}
-                          max={12}
-                          step={0.5}
                         />
                       </Row>
                     </Section>

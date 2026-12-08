@@ -12,17 +12,18 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.db import get_db
-from app.models import ConversationNode, NoteLink, Project, User
+from app.models import ConversationNode, NodeEdge, NoteLink, Project, User
 from app.schemas import (
+    EdgeCreate,
     ImportPayload,
     NoteCreate,
-    NoteLinkOut,
     NodeCreate,
     ProjectCreate,
     ProjectListItem,
     ProjectOut,
     ProjectPatch,
     RestoreRequest,
+    StartCardCreate,
 )
 from app.services import attachments, naming
 from app.services import settings as runtime_settings
@@ -30,15 +31,19 @@ from app.services.auth import require_user
 from app.services.graph import (
     NOTE_DEFAULT_HEIGHT,
     NOTE_DEFAULT_WIDTH,
+    create_edge,
+    edge_to_dto,
     next_child_position,
     node_to_dto,
+    project_edges,
+    sync_primary_parent,
 )
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 # 导入文件格式标识与版本
 EXPORT_APP = "tree-thinking"
-EXPORT_VERSION = 1
+EXPORT_VERSION = 2
 # 导入时的名称后缀与上限（与 projects.name 列长度一致）
 IMPORT_SUFFIX = "（导入）"
 MAX_PROJECT_NAME_LENGTH = 120
@@ -54,6 +59,28 @@ def _saves_dir() -> Path:
 def _project_dto(project: Project) -> dict:
     """画布转 camelCase 字典（viewport 解析为对象，时间转 ISO 字符串）。"""
     return ProjectOut.model_validate(project).model_dump(by_alias=True)
+
+
+def _derived_links(db: Session, project_id: str) -> list[dict]:
+    """从通用边派生旧版笔记连接视图（chat -> note）。"""
+    edges = project_edges(db, project_id)
+    node_types = {
+        node.id: node.node_type
+        for node in db.scalars(
+            select(ConversationNode).where(ConversationNode.project_id == project_id)
+        ).all()
+    }
+    return [
+        {
+            "id": edge.id,
+            "projectId": project_id,
+            "answerNodeId": edge.source_id,
+            "noteNodeId": edge.target_id,
+        }
+        for edge in edges
+        if node_types.get(edge.source_id) == "chat"
+        and node_types.get(edge.target_id) == "note"
+    ]
 
 
 def _get_project_or_404(
@@ -99,9 +126,9 @@ def list_projects(
     project_ids = [project.id for project in projects]
     nodes = (
         db.scalars(
-            select(ConversationNode).where(
-                ConversationNode.project_id.in_(project_ids)
-            )
+            select(ConversationNode)
+            .where(ConversationNode.project_id.in_(project_ids))
+            .order_by(ConversationNode.created_at, ConversationNode.id)
         ).all()
         if project_ids
         else []
@@ -111,8 +138,12 @@ def list_projects(
     root_question: dict[str, str] = {}
     for node in nodes:
         node_count[node.project_id] = node_count.get(node.project_id, 0) + 1
-        # 根节点 parent_id 恒为空；笔记卡片同样没有父节点，不能覆盖根问题摘要
-        if node.parent_id is None and node.node_type != "note":
+        # 多起始卡片时取最早的一个；笔记卡片不覆盖根问题摘要
+        if (
+            node.parent_id is None
+            and node.node_type != "note"
+            and node.project_id not in root_question
+        ):
             root_question[node.project_id] = node.question
 
     return [
@@ -167,18 +198,20 @@ def import_project(
     db: Session = Depends(get_db),
     user: User | None = Depends(require_user),
 ) -> dict:
-    """导入历史文件：新建画布，为每个节点生成新 id 并重建父子关系。"""
+    """导入历史文件：支持 v1（parentId + links）与 v2（edges）。"""
     if payload.app != EXPORT_APP:
         raise HTTPException(status_code=400, detail="不是本应用导出的画布文件")
-    if payload.version != EXPORT_VERSION:
+    if payload.version not in (1, 2):
         raise HTTPException(status_code=400, detail="不支持的导出文件版本")
     if not payload.nodes:
         raise HTTPException(status_code=400, detail="导入文件里没有节点")
 
-    # 每个节点必须有原 id，否则无法重建父子关系
+    # 每个节点必须有原 id，否则无法重建关系
     old_ids = [item.id for item in payload.nodes]
     if any(not old_id for old_id in old_ids) or len(set(old_ids)) != len(old_ids):
         raise HTTPException(status_code=400, detail="导入文件里的节点 id 缺失或重复")
+    known_ids = set(old_ids)
+    node_types = {item.id: item.node_type for item in payload.nodes}
 
     root_item = next(
         (
@@ -188,13 +221,71 @@ def import_project(
         ),
         None,
     )
-    if root_item is None:
+    if payload.version == 1 and root_item is None:
         raise HTTPException(status_code=400, detail="导入文件缺少根节点")
 
-    known_ids = set(old_ids)
     for item in payload.nodes:
         if item.parent_id is not None and item.parent_id not in known_ids:
             raise HTTPException(status_code=400, detail="导入文件里的父子关系不完整")
+
+    # 旧 parent_id 关系
+    parent_pairs = [
+        (item.parent_id, item.id) for item in payload.nodes if item.parent_id
+    ]
+    # v1 links / v2 edges
+    legacy_link_pairs: list[tuple[str, str]] = []
+    payload_pairs: list[tuple[str, str]] = []
+    if payload.version == 1:
+        for link in payload.links:
+            answer_old = link.answer_node_id
+            note_old = link.note_node_id
+            if (
+                answer_old not in known_ids
+                or note_old not in known_ids
+                or answer_old == note_old
+                or node_types.get(answer_old) != "chat"
+                or node_types.get(note_old) != "note"
+            ):
+                continue
+            legacy_link_pairs.append((answer_old, note_old))
+        payload_pairs = legacy_link_pairs
+    else:
+        for edge in payload.edges:
+            if edge.source_id not in known_ids or edge.target_id not in known_ids:
+                raise HTTPException(status_code=400, detail="导入文件里的连接端点不存在")
+            if edge.source_id == edge.target_id:
+                raise HTTPException(status_code=400, detail="导入文件里的连接不能指向自身")
+            payload_pairs.append((edge.source_id, edge.target_id))
+
+    # 合并去重（parent 关系 + 显式连接）
+    edge_pairs: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for pair in [*parent_pairs, *payload_pairs]:
+        if pair[0] == pair[1] or pair[0] not in known_ids or pair[1] not in known_ids:
+            continue
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        edge_pairs.append(pair)
+
+    # 导入前做一次环检测，避免写入脏图
+    edge_nodes = {node_id for pair in edge_pairs for node_id in pair}
+    adjacency: dict[str, list[str]] = {node_id: [] for node_id in edge_nodes}
+    indegree: dict[str, int] = {node_id: 0 for node_id in edge_nodes}
+    for source_id, target_id in edge_pairs:
+        adjacency[source_id].append(target_id)
+        indegree[target_id] = indegree.get(target_id, 0) + 1
+    queue = [node_id for node_id in edge_nodes if indegree.get(node_id, 0) == 0]
+    visited = 0
+    while queue:
+        current_id = queue.pop()
+        visited += 1
+        for next_id in adjacency.get(current_id, []):
+            indegree[next_id] -= 1
+            if indegree[next_id] == 0:
+                queue.append(next_id)
+    if visited != len(edge_nodes):
+        raise HTTPException(status_code=400, detail="导入文件里的连接存在环")
 
     name = (payload.project.name or "").strip() or "新画布"
     viewport = payload.project.viewport
@@ -208,7 +299,7 @@ def import_project(
     db.add(project)
     db.flush()
 
-    # 旧 id → 新 id 的映射：parent 同步换成新 id，保持原有树结构
+    # 旧 id → 新 id 的映射
     id_map = {item.id: uuid.uuid4().hex for item in payload.nodes}
     for item in payload.nodes:
         db.add(
@@ -235,52 +326,75 @@ def import_project(
                 pinned=item.pinned,
                 collapsed=item.collapsed,
                 branch_above=item.branch_above,
+                note_markdown=item.note_markdown,
                 node_type=item.node_type,
+                note_kind=item.note_kind,
                 width=item.width,
                 height=item.height,
                 x=item.x,
                 y=item.y,
             )
         )
-    # 笔记连接：旧 id 换成新 id；引用缺失或类型不匹配的项直接跳过
-    node_types = {item.id: item.node_type for item in payload.nodes}
-    link_pairs: list[tuple[str, str]] = []
-    seen_links: set[tuple[str, str]] = set()
-    for link in payload.links:
-        answer_old = link.answer_node_id
-        note_old = link.note_node_id
-        if (
-            answer_old not in id_map
-            or note_old not in id_map
-            or answer_old == note_old
-            or node_types.get(answer_old) != "chat"
-            or node_types.get(note_old) != "note"
-        ):
-            continue
-        key = (id_map[answer_old], id_map[note_old])
-        if key in seen_links:
-            continue
-        seen_links.add(key)
-        link_pairs.append(key)
+    db.flush()
 
+    # 通用边
+    new_edges = [
+        NodeEdge(
+            project_id=project.id,
+            source_id=id_map[source_old],
+            target_id=id_map[target_old],
+        )
+        for source_old, target_old in edge_pairs
+    ]
+    db.add_all(new_edges)
+
+    # v1 兼容：同时保留 NoteLink 旧表
     links = [
         NoteLink(
             project_id=project.id,
-            answer_node_id=answer_id,
-            note_node_id=note_id,
+            answer_node_id=id_map[answer_old],
+            note_node_id=id_map[note_old],
         )
-        for answer_id, note_id in link_pairs
+        for answer_old, note_old in legacy_link_pairs
     ]
-    db.add_all(links)
+    if links:
+        db.add_all(links)
+
+    db.flush()
+    imported_nodes = db.scalars(
+        select(ConversationNode).where(ConversationNode.project_id == project.id)
+    ).all()
+    for imported in imported_nodes:
+        sync_primary_parent(db, imported)
+
     db.commit()
     db.refresh(project)
+    for edge in new_edges:
+        db.refresh(edge)
+    for link in links:
+        db.refresh(link)
+
+    first_chat = root_item or next(
+        (item for item in payload.nodes if item.node_type != "note"),
+        payload.nodes[0],
+    )
+    new_node_types = {id_map[item.id]: item.node_type for item in payload.nodes}
+    derived_links = [
+        {
+            "id": edge.id,
+            "projectId": project.id,
+            "answerNodeId": edge.source_id,
+            "noteNodeId": edge.target_id,
+        }
+        for edge in new_edges
+        if new_node_types.get(edge.source_id) == "chat"
+        and new_node_types.get(edge.target_id) == "note"
+    ]
     return {
         "project": _project_dto(project),
-        "nodeId": id_map[root_item.id],
-        "links": [
-            NoteLinkOut.model_validate(link).model_dump(by_alias=True)
-            for link in links
-        ],
+        "nodeId": id_map[first_chat.id],
+        "links": derived_links,
+        "edges": [edge_to_dto(edge) for edge in new_edges],
     }
 
 
@@ -319,11 +433,14 @@ async def auto_name_project(
         return _project_dto(project)
 
     root = db.scalar(
-        select(ConversationNode).where(
+        select(ConversationNode)
+        .where(
             ConversationNode.project_id == project_id,
             ConversationNode.parent_id.is_(None),
             ConversationNode.node_type == "chat",
         )
+        .order_by(ConversationNode.created_at, ConversationNode.id)
+        .limit(1)
     )
     if root is None or root.status != "done" or not (root.answer or "").strip():
         return _project_dto(project)
@@ -363,7 +480,8 @@ def delete_project(
     ).all()
     if node_ids:
         db.execute(delete(ConversationNode).where(ConversationNode.id.in_(node_ids)))
-    # 连接随画布一起删除
+    # 通用连接与旧笔记连接随画布一起删除
+    db.execute(delete(NodeEdge).where(NodeEdge.project_id == project_id))
     db.execute(delete(NoteLink).where(NoteLink.project_id == project_id))
     db.delete(project)
     db.commit()
@@ -383,18 +501,13 @@ def get_graph(
         .where(ConversationNode.project_id == project_id)
         .order_by(ConversationNode.created_at)
     ).all()
-    # 笔记连接随图一起返回，避免前端每次切换画布后丢失连接
-    links = db.scalars(
-        select(NoteLink)
-        .where(NoteLink.project_id == project_id)
-        .order_by(NoteLink.created_at)
-    ).all()
+    # 旧版笔记连接视图由通用边派生，保证 v1/v2 图一致
+    edges = project_edges(db, project_id)
     return {
         "project": _project_dto(project),
         "nodes": [node_to_dto(node) for node in nodes],
-        "links": [
-            NoteLinkOut.model_validate(link).model_dump(by_alias=True) for link in links
-        ],
+        "links": _derived_links(db, project_id),
+        "edges": [edge_to_dto(edge) for edge in edges],
     }
 
 
@@ -411,11 +524,8 @@ def export_project(
         .where(ConversationNode.project_id == project_id)
         .order_by(ConversationNode.created_at)
     ).all()
-    links = db.scalars(
-        select(NoteLink)
-        .where(NoteLink.project_id == project_id)
-        .order_by(NoteLink.created_at)
-    ).all()
+    edges = project_edges(db, project_id)
+    derived_links = _derived_links(db, project_id)
 
     exported_at = datetime.now(timezone.utc)
     payload = {
@@ -424,10 +534,18 @@ def export_project(
         "exportedAt": exported_at.isoformat(),
         "project": {"name": project.name, "viewport": _viewport_of(project)},
         "nodes": [node_to_dto(node) for node in nodes],
-        # 笔记连接使用导出时的节点 id，导入时按旧 id → 新 id 映射重建
+        # 旧笔记连接保留，兼容 v1 导入
         "links": [
-            {"answerNodeId": link.answer_node_id, "noteNodeId": link.note_node_id}
-            for link in links
+            {
+                "answerNodeId": link["answerNodeId"],
+                "noteNodeId": link["noteNodeId"],
+            }
+            for link in derived_links
+        ],
+        # v2 通用连接
+        "edges": [
+            {"sourceId": edge.source_id, "targetId": edge.target_id}
+            for edge in edges
         ],
     }
 
@@ -452,21 +570,43 @@ def create_note(
     db: Session = Depends(get_db),
     user: User | None = Depends(require_user),
 ) -> dict:
-    """在指定坐标创建笔记卡片：不参与连线与自动整理，尺寸独立。"""
+    """在指定坐标创建附件卡片：支持空白 / 文本 / 图片 / 视频 / 音频 / 文件。"""
     _get_project_or_404(db, project_id, user)
+    kind = payload.note_kind if payload.note_kind in {
+        "blank", "text", "image", "video", "audio", "file"
+    } else "text"
+    metas = (
+        attachments.resolve_ids(payload.attachments, user)
+        if kind not in ("text", "blank")
+        else []
+    )
+    if kind not in ("text", "blank") and not metas:
+        raise HTTPException(status_code=400, detail="附件卡片必须包含一个附件")
+    metas = metas[:1]
+    default_size = {
+        "blank": (320.0, 220.0),
+        "text": (320.0, 220.0),
+        "image": (320.0, 260.0),
+        "video": (320.0, 260.0),
+        "audio": (320.0, 140.0),
+        "file": (320.0, 160.0),
+    }[kind]
     note = ConversationNode(
         project_id=project_id,
         parent_id=None,
-        question="",
-        answer="",
+        # 附件卡片默认用文件名做标题，用户可在卡片上改名
+        question=metas[0]["name"] if metas else "",
+        answer=payload.content if kind == "text" else "",
         reasoning="",
         origin="user",
         status="done",
         suggestions="[]",
+        attachments=json.dumps(metas, ensure_ascii=False),
         node_type="note",
+        note_kind=kind,
         pinned=False,
-        width=NOTE_DEFAULT_WIDTH,
-        height=NOTE_DEFAULT_HEIGHT,
+        width=default_size[0],
+        height=default_size[1],
         x=payload.x,
         y=payload.y,
     )
@@ -474,6 +614,36 @@ def create_note(
     db.commit()
     db.refresh(note)
     return node_to_dto(note)
+
+
+@router.post("/{project_id}/start-cards")
+def create_start_card(
+    project_id: str,
+    payload: StartCardCreate,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(require_user),
+) -> dict:
+    """创建一个没有父节点的起始对话卡片；一个画布允许多个起始卡片。"""
+    _get_project_or_404(db, project_id, user)
+    node = ConversationNode(
+        project_id=project_id,
+        parent_id=None,
+        question="",
+        prompt="",
+        answer="",
+        reasoning="",
+        origin="user",
+        status="input",
+        suggestions="[]",
+        node_type="chat",
+        pinned=False,
+        x=payload.x,
+        y=payload.y,
+    )
+    db.add(node)
+    db.commit()
+    db.refresh(node)
+    return node_to_dto(node)
 
 
 @router.post("/{project_id}/nodes/restore")
@@ -517,7 +687,9 @@ def restore_nodes(
                 pinned=item.pinned,
                 collapsed=item.collapsed,
                 branch_above=item.branch_above,
+                note_markdown=item.note_markdown,
                 node_type=item.node_type,
+                note_kind=item.note_kind,
                 width=item.width,
                 height=item.height,
                 x=item.x,
@@ -526,6 +698,41 @@ def restore_nodes(
         )
         restored_ids.add(item.id)
         restored += 1
+
+    db.flush()
+    # 恢复随节点一起撤销的连接
+    existing_nodes = {
+        node.id
+        for node in db.scalars(
+            select(ConversationNode).where(ConversationNode.project_id == project_id)
+        ).all()
+    }
+    existing_edges = {
+        (edge.source_id, edge.target_id) for edge in project_edges(db, project_id)
+    }
+    for edge in payload.edges:
+        pair = (edge.source_id, edge.target_id)
+        if (
+            pair in existing_edges
+            or pair[0] not in existing_nodes
+            or pair[1] not in existing_nodes
+            or pair[0] == pair[1]
+        ):
+            continue
+        db.add(
+            NodeEdge(
+                project_id=project_id,
+                source_id=pair[0],
+                target_id=pair[1],
+            )
+        )
+        existing_edges.add(pair)
+    db.flush()
+    for node in db.scalars(
+        select(ConversationNode).where(ConversationNode.project_id == project_id)
+    ).all():
+        sync_primary_parent(db, node)
+
     db.commit()
     return {"ok": True, "restored": restored}
 
@@ -544,9 +751,11 @@ def save_project(
         .order_by(ConversationNode.created_at)
     ).all()
     saved_at = datetime.now(timezone.utc).isoformat()
+    edges = project_edges(db, project_id)
     snapshot = {
         "project": _project_dto(project),
         "nodes": [node_to_dto(node) for node in nodes],
+        "edges": [edge_to_dto(edge) for edge in edges],
         "savedAt": saved_at,
     }
     file_name = f"{project_id}.json"
@@ -604,6 +813,8 @@ def create_node(
     # 创建任意子卡片都意味着这一轮候选方向已结束（建议、自定义输入、底部追问通用）
     parent.suggestions_consumed = True
     db.add(node)
+    db.flush()
+    create_edge(db, project_id, parent, node)
     db.commit()
     db.refresh(node)
     return node_to_dto(node)

@@ -87,8 +87,12 @@ class ConversationNode(Base):
     collapsed: Mapped[bool] = mapped_column(Boolean, default=False)
     # 自动整理时是否把该分支排到父卡片所在分支的上方
     branch_above: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 文字附件卡片是否按 Markdown 渲染（支持 LaTeX 公式）
+    note_markdown: Mapped[bool] = mapped_column(Boolean, default=False)
     # 节点类型：chat（问答卡片）/ note（笔记卡片，不参与连线与建议）
     node_type: Mapped[str] = mapped_column(String(16), default="chat")
+    # 笔记子类型：text / image / video / audio / file；chat 节点忽略
+    note_kind: Mapped[str] = mapped_column(String(16), default="text")
     # 笔记卡片的独立宽高；聊天卡片为空，沿用全局卡片尺寸
     width: Mapped[float | None] = mapped_column(Float, nullable=True)
     height: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -96,6 +100,26 @@ class ConversationNode(Base):
     y: Mapped[float] = mapped_column(Float, default=0)
     created_at: Mapped[datetime] = mapped_column(default=_now)
     updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+
+class NodeEdge(Base):
+    """通用卡片连接：source -> target，允许 chat / note 任意组合。
+
+    parent_id 保留为「主父节点」缓存；NodeEdge 是连接与上下文遍历的权威来源。
+    """
+
+    __tablename__ = "node_edges"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "source_id", "target_id", name="uq_node_edge"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("nodes.id"), index=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("nodes.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
 
 
 class NoteLink(Base):
@@ -177,7 +201,7 @@ class _SettingsFields:
     undo_steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 主题色相（0–360）；为空表示 173
     theme_hue: Mapped[float | None] = mapped_column(Float, nullable=True)
-    # 连线粗细与颜色；为空表示 1.5 与 #3a3f4a
+    # 连线粗细与颜色；为空表示 1.5 与 #454549
     edge_width: Mapped[float | None] = mapped_column(Float, nullable=True)
     edge_color: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # 笔记连接线：样式 curved / orthogonal，粗细，颜色，拖放释放动作
@@ -202,6 +226,8 @@ class _SettingsFields:
     canvas_style: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # 模型搜索上限（注入模型的资料条数），默认 50，范围 1–50；旧配置的 0 按 50 处理
     search_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 粘贴/选择文件时是否立即调用外部 Files API 解析附件
+    auto_parse_attachments: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
 
 

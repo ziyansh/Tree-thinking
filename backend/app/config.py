@@ -106,6 +106,15 @@ STATIC_DIR: Path = _resolve_path(
     (os.getenv("STATIC_DIR", "") or "").strip() or "frontend/dist", REPO_DIR
 )
 
+# 附件上传大小上限（MB，1024 进制）；server 端可用环境变量调整
+MAX_UPLOAD_MB: int = max(1, _read_int("MAX_UPLOAD_MB", 20))
+
+# 桌面端（设置了 TREE_THINKING_DATA_DIR）允许把本地文件登记为「链接附件」，
+# 不复制文件本体，只保存原始绝对路径；浏览器/服务器模式保持关闭。
+ALLOW_LOCAL_FILE_LINKS: bool = _read_bool(
+    "ALLOW_LOCAL_FILE_LINKS", DATA_DIR is not None
+)
+
 # SQLite 数据库文件路径；默认 backend/data/app.db（桌面模式下默认 <data_dir>/app.db）
 DB_PATH: Path = _resolve_data_path(os.getenv("DB_PATH", ""), "app.db")
 # 数据目录必须存在，否则 SQLite 无法创建数据库

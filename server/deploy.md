@@ -74,6 +74,8 @@ AUTH_COOKIE_SECURE=true
 DB_PATH=/var/lib/tree-thinking/app.db
 # 附件上传目录（绝对路径）
 UPLOAD_DIR=/var/lib/tree-thinking/uploads
+# 单文件上传上限（MB，1024 进制）；默认 20
+MAX_UPLOAD_MB=20
 # 允许直接跨域访问后端的来源；同域经 Nginx 反代时可不配置
 ALLOWED_ORIGINS=https://tree.example.com
 
@@ -91,6 +93,7 @@ ALLOWED_ORIGINS=https://tree.example.com
 | `AUTH_COOKIE_SECURE` | 默认 `true` | 仅通过 HTTPS 下发登录 Cookie；本地 HTTP 调试时可设为 `false` |
 | `DB_PATH` | 否 | SQLite 文件路径，默认 `backend/data/app.db`；相对路径按仓库根目录解析 |
 | `UPLOAD_DIR` | 否 | 附件目录，默认 `backend/data/uploads` |
+| `MAX_UPLOAD_MB` | 否 | 单文件上传上限（MB，1024 进制），默认 `20` |
 | `ALLOWED_ORIGINS` | 否 | 额外允许的跨域来源，多个用逗号分隔 |
 | `DEEPSEEK_*` / `OPENAI_*` / `ARK_*` / `THINKING_ENABLED` / `SUGGESTION_COUNT` | 否 | **仅 local 模式生效**；服务器模式忽略这些值，模型 Key 与参数由每个账号在页面「设置」中独立配置 |
 

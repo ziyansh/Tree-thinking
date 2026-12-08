@@ -1,17 +1,20 @@
 import { isMock, mockApi } from './mock'
 import { streamContinue } from './sse'
 import type { StreamHandlers } from './sse'
+import { desktopFilePath } from '../lib/desktop'
 import type {
   ArkModelInfo,
   ArkModelsResponse,
   AttachmentDTO,
   AuthSession,
   AuthUser,
+  EdgeDTO,
   ExportFile,
   GraphDTO,
   ImportResult,
   NodeCreateInput,
   NodeDTO,
+  NoteKind,
   NoteLinkDTO,
   ProjectDTO,
   SearchResponse,
@@ -100,9 +103,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** 上传单个附件：multipart 表单字段名固定为 file，Content-Type 交给浏览器自动生成 */
-async function uploadAttachmentFile(file: File): Promise<AttachmentDTO> {
+async function uploadAttachmentFile(
+  file: File,
+  options?: { parse?: boolean },
+): Promise<AttachmentDTO> {
+  // 桌面端：登记原始文件路径，不复制文件本体；服务器/浏览器端继续走 multipart 上传
+  const linkedPath = desktopFilePath(file)
+  if (linkedPath) {
+    return request<AttachmentDTO>('/attachments/link', {
+      method: 'POST',
+      body: JSON.stringify({
+        path: linkedPath,
+        name: file.name,
+        mime: file.type,
+        parse: options?.parse !== false,
+      }),
+    })
+  }
+
   const formData = new FormData()
   formData.append('file', file)
+  // parse=false 时后端只保存本地文件，提交提问时再解析
+  formData.append('parse', options?.parse === false ? 'false' : 'true')
   let res: Response
   try {
     res = await fetch(`${API_BASE}/attachments`, {
@@ -158,7 +180,7 @@ export interface ApiClient {
   deleteProject(id: string): Promise<void>
   getGraph(projectId: string): Promise<GraphDTO>
   /** 上传附件（multipart），返回附件元信息，图片 url 可直接用于 img src */
-  uploadAttachment(file: File): Promise<AttachmentDTO>
+  uploadAttachment(file: File, options?: { parse?: boolean }): Promise<AttachmentDTO>
   createNode(projectId: string, input: NodeCreateInput): Promise<NodeDTO>
   patchNode(
     id: string,
@@ -170,12 +192,16 @@ export interface ApiClient {
       collapsed?: boolean
       /** 自动整理时是否把该分支排到父卡片所在分支上方 */
       branchAbove?: boolean
+      /** 文字附件卡片是否按 Markdown 渲染 */
+      noteMarkdown?: boolean
       title?: string
       /** 用户原始提问（卡片顶部抽屉编辑后重新提交） */
       prompt?: string
       /** 重新提交时整体覆盖附件 id 列表 */
       attachments?: string[]
       content?: string
+      /** 附件卡片子类型（空白 / 文本 / 图片 / 视频 / 音频 / 文件） */
+      noteKind?: NoteKind
       width?: number
       height?: number
       /** 整组回写候选方向（撤销「换一个方向」时使用） */
@@ -184,9 +210,34 @@ export interface ApiClient {
       suggestionsConsumed?: boolean
     },
   ): Promise<NodeDTO>
-  deleteNode(id: string): Promise<void>
+  deleteNode(id: string): Promise<{ deletedIds?: string[] }>
   /** 在画布指定坐标新建笔记卡片 */
-  createNote(projectId: string, position: { x: number; y: number }): Promise<NodeDTO>
+  createNote(
+    projectId: string,
+    input: {
+      x: number
+      y: number
+      noteKind?: NoteKind
+      attachments?: string[]
+      content?: string
+    },
+  ): Promise<NodeDTO>
+  /** 新建没有父节点的起始对话卡片 */
+  createStartCard(projectId: string, position: { x: number; y: number }): Promise<NodeDTO>
+  /** 通用连接列表 */
+  listEdges(projectId: string): Promise<EdgeDTO[]>
+  /** 建立任意两张卡片之间的连接，重复连接由后端幂等返回 */
+  createEdge(
+    projectId: string,
+    input: { sourceId: string; targetId: string },
+  ): Promise<EdgeDTO>
+  /** 删除单条通用连接 */
+  deleteEdge(projectId: string, edgeId: string): Promise<void>
+  /** 全量覆盖通用连接（撤销恢复使用） */
+  syncEdges(
+    projectId: string,
+    edges: { sourceId: string; targetId: string }[],
+  ): Promise<EdgeDTO[]>
   /** 笔记卡片连接列表 */
   listNoteLinks(projectId: string): Promise<NoteLinkDTO[]>
   /** 建立回答卡片到笔记卡片的连接，重复连接由后端幂等返回 */
@@ -202,7 +253,11 @@ export interface ApiClient {
     links: { answerNodeId: string; noteNodeId: string }[],
   ): Promise<NoteLinkDTO[]>
   /** 批量恢复节点（撤销删除），保留原 id */
-  restoreNodes(projectId: string, nodes: NodeDTO[]): Promise<void>
+  restoreNodes(
+    projectId: string,
+    nodes: NodeDTO[],
+    edges?: { sourceId: string; targetId: string }[],
+  ): Promise<void>
   /** 保存当前画布快照，返回保存时间 */
   saveProject(projectId: string): Promise<{ savedAt: string }>
   setNodeQuestion(id: string, question: string, attachments?: string[]): Promise<NodeDTO>
@@ -294,12 +349,36 @@ const realApi: ApiClient = {
   patchNode: (id, patch) =>
     request<NodeDTO>(`/nodes/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
 
-  deleteNode: (id) => request<void>(`/nodes/${id}`, { method: 'DELETE' }),
+  deleteNode: (id) =>
+    request<{ deletedIds?: string[] }>(`/nodes/${id}`, { method: 'DELETE' }),
 
-  createNote: (projectId, position) =>
+  createNote: (projectId, input) =>
     request<NodeDTO>(`/projects/${projectId}/notes`, {
       method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  createStartCard: (projectId, position) =>
+    request<NodeDTO>(`/projects/${projectId}/start-cards`, {
+      method: 'POST',
       body: JSON.stringify(position),
+    }),
+
+  listEdges: (projectId) => request<EdgeDTO[]>(`/projects/${projectId}/edges`),
+
+  createEdge: (projectId, input) =>
+    request<EdgeDTO>(`/projects/${projectId}/edges`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  deleteEdge: (projectId, edgeId) =>
+    request<void>(`/projects/${projectId}/edges/${edgeId}`, { method: 'DELETE' }),
+
+  syncEdges: (projectId, edges) =>
+    request<EdgeDTO[]>(`/projects/${projectId}/edges`, {
+      method: 'PUT',
+      body: JSON.stringify({ edges }),
     }),
 
   listNoteLinks: (projectId) => request<NoteLinkDTO[]>(`/projects/${projectId}/links`),
@@ -321,10 +400,10 @@ const realApi: ApiClient = {
     }),
 
   // 后端按原 id 恢复，已存在的 id 会被跳过
-  restoreNodes: (projectId, nodes) =>
+  restoreNodes: (projectId, nodes, edges) =>
     request<void>(`/projects/${projectId}/nodes/restore`, {
       method: 'POST',
-      body: JSON.stringify({ nodes }),
+      body: JSON.stringify({ nodes, edges: edges ?? [] }),
     }),
 
   // 快照写入后端 saves 目录，只保留最新 1 份

@@ -21,23 +21,26 @@ import { Brain, Globe, LayoutGrid, Maximize, Minus, Plus } from 'lucide-react'
 import { CardNode } from './CardNode'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { CanvasSearch } from './CanvasSearch'
-import { NoteNode } from './NoteNode'
+import { NOTE_REUPLOAD_EVENT, NoteNode } from './NoteNode'
 import { BranchInputNode } from './BranchInputNode'
 import { GhostInputNode } from './GhostInputNode'
 import { GhostNode } from './GhostNode'
 import { buildBranchInputNodes, buildGhostNodes } from './ghosts'
-import { computeAutoLayout, followNotesWithLinks, newCardOverlapsGhost } from './layout'
-import { BusEdge, DirectEdge, MainEdge, NoteLinkEdge } from './edges'
+import { computeDagLayout, newCardOverlapsGhost } from './layout'
+import { ConnectionEdge, GhostEdge } from './edges'
 import type { Rect } from './edges'
 import {
-  NOTE_LINK_START_EVENT,
-  answerLinkAnchor,
-  noteLinkAnchor,
-  setNoteLinkDragSignal,
-} from './noteLink'
-import type { NoteLinkSourceKind, NoteLinkStartPayload } from './noteLink'
+  CONNECTION_START_EVENT,
+  connectionAnchor,
+  setConnectionDragSignal,
+} from './connection'
+import type {
+  ConnectionSide,
+  ConnectionStartPayload,
+} from './connection'
 import { NOTE_DEFAULT_HEIGHT, NOTE_DEFAULT_WIDTH, useGraphStore } from '../store/graphStore'
-import type { GraphFlowNode, CardFlowNode } from '../store/graphStore'
+import type { GraphFlowNode } from '../store/graphStore'
+import { api } from '../api/client'
 import { DOT_COLORS, resolveTheme, cardFontScale } from '../lib/theme'
 import { collapsedCardHeight } from '../lib/cardLayout'
 import { useSpacePressed } from '../lib/spaceKey'
@@ -58,12 +61,10 @@ const nodeTypes = {
   'branch-input': BranchInputNode,
 }
 
-/** 自定义边：主链 / 直接分支 / 共用母线 / 笔记连接 */
+/** 自定义边：所有卡片统一连线 + 建议箭头虚线 */
 const edgeTypes = {
-  main: MainEdge,
-  direct: DirectEdge,
-  bus: BusEdge,
-  'note-link': NoteLinkEdge,
+  connection: ConnectionEdge,
+  ghost: GhostEdge,
 }
 
 /** ghost 卡片尺寸，与 GhostNode / GhostInputNode 的 280×44 保持一致 */
@@ -105,6 +106,13 @@ function useDotColor(): string {
   return DOT_COLORS[theme]
 }
 
+/** 画布粘贴事件的最小结构：window 原生事件与 React 合成事件都满足 */
+interface CanvasPasteEvent {
+  target: EventTarget | null
+  clipboardData: DataTransfer | null
+  preventDefault: () => void
+}
+
 /** 空白画布上的指针状态：用于按漂移延迟/距离区分点击与拖动 */
 interface PanePointerState {
   pointerId: number
@@ -123,23 +131,25 @@ interface PanePointerState {
   timer: number | null
 }
 
-/** 笔记连线拖拽会话：起点节点、指针位置与当前吸附目标 */
-interface NoteLinkDragSession {
+/** 连接拖拽会话：起点节点与连接点、指针位置与当前吸附目标 */
+interface ConnectionDragSession {
   nodeId: string
-  kind: NoteLinkSourceKind
+  side: ConnectionSide
   /** 起点连接点的画布坐标 */
   origin: { x: number; y: number }
   /** 指针的画布坐标（未吸附时的预览终点） */
   pointerFlow: { x: number; y: number }
   snappedNodeId: string | null
+  snappedSide: ConnectionSide | null
   snappedAnchor: { x: number; y: number } | null
 }
 
 /** 预览线：用屏幕坐标绘制，起点每次按当前视口从画布坐标换算 */
-interface NoteLinkPreview {
+interface ConnectionPreview {
   start: { x: number; y: number }
   end: { x: number; y: number }
-  sourceKind: NoteLinkSourceKind
+  sourceSide: ConnectionSide
+  targetSide: ConnectionSide
 }
 
 /** 收集一组节点及其全部后代 id（去重），用于拖动时同步移动 */
@@ -201,7 +211,7 @@ function pointInRect(point: { x: number; y: number }, rect: Rect): boolean {
 }
 
 /** 连线吸附半径：屏幕像素，按当前 zoom 换算到画布坐标 */
-const NOTE_LINK_SNAP_SCREEN = 24
+const CONNECTION_SNAP_SCREEN = 24
 
 /** 在候选对齐线中找最近的偏移量；超过阈值的线忽略，无可用线时返回 0 */
 function findSnapOffset(targets: number[], lines: number[]): number {
@@ -282,7 +292,9 @@ function PanelButton({
 
 function CanvasInner() {
   const nodes = useGraphStore((state) => state.nodes)
-  const links = useGraphStore((state) => state.links)
+  const edgesData = useGraphStore((state) => state.edges)
+  const createStartCard = useGraphStore((state) => state.createStartCard)
+  const createNoteFromPaste = useGraphStore((state) => state.createNoteFromPaste)
   const cardSize = useGraphStore((state) => state.cardSize)
   const preferences = useGraphStore((state) => state.preferences)
   const branchInputs = useGraphStore((state) => state.branchInputs)
@@ -298,10 +310,10 @@ function CanvasInner() {
   const deleteSelected = useGraphStore((state) => state.deleteSelected)
   const toggleCollapsed = useGraphStore((state) => state.toggleCollapsed)
   const toggleBranchAbove = useGraphStore((state) => state.toggleBranchAbove)
+  const toggleNoteMarkdown = useGraphStore((state) => state.toggleNoteMarkdown)
   const selectedNodeIds = useGraphStore((state) => state.selectedNodeIds)
   const focusRequest = useGraphStore((state) => state.focusRequest)
   const savePosition = useGraphStore((state) => state.savePosition)
-  const createNoteAt = useGraphStore((state) => state.createNoteAt)
   const importProjectFile = useGraphStore((state) => state.importProjectFile)
   const updatePreferences = useGraphStore((state) => state.updatePreferences)
   const dotColor = useDotColor()
@@ -324,8 +336,13 @@ function CanvasInner() {
   const [layoutAnimating, setLayoutAnimating] = useState(false)
   /** 是否正在拖动卡片：给画布外层加 class，供样式关闭拖动期间的重效果 */
   const [isNodeDragging, setIsNodeDragging] = useState(false)
-  /** 右键菜单：nodeId 为 null 表示画布空白 / 非聊天节点，只提供「自动整理」 */
-  const [cardMenu, setCardMenu] = useState<{ nodeId: string | null; x: number; y: number } | null>(null)
+  /** 右键菜单：nodeId 为 null 表示画布空白；newCard 表示双击空白直接展开新建菜单 */
+  const [cardMenu, setCardMenu] = useState<{
+    nodeId: string | null
+    x: number
+    y: number
+    newCard?: boolean
+  } | null>(null)
   // 菜单始终读取最新节点：折叠 / 勾选后菜单保持打开也能即时更新文案与选中态
   const menuNode = cardMenu
     ? (nodes.find((item) => item.id === cardMenu.nodeId)?.data.node ?? null)
@@ -338,6 +355,11 @@ function CanvasInner() {
   const suppressPaneClickRef = useRef(false)
   /** 画布外层容器，平移时在此元素上捕获指针 */
   const containerRef = useRef<HTMLDivElement | null>(null)
+  /** 最近一次指针位置（client 坐标）：画布粘贴时用于确定落点 */
+  const lastPointerClientRef = useRef({
+    x: window.innerWidth / 2,
+    y: window.innerHeight / 2,
+  })
   /** 上一次空白点击的时间与位置：用于按设置的双击间隔手动判定 */
   const lastClickRef = useRef<{ time: number; x: number; y: number } | null>(null)
   /** 拖拽开始时的移动集合基准坐标，键为节点 id */
@@ -367,10 +389,10 @@ function CanvasInner() {
   const layoutAnimationRef = useRef<number | null>(null)
   const layoutCanceledRef = useRef(false)
   /** 笔记连线预览：当前会话与淡出状态 */
-  const [linkPreview, setLinkPreview] = useState<NoteLinkPreview | null>(null)
-  const [linkPreviewLeaving, setLinkPreviewLeaving] = useState(false)
-  const linkPreviewTimerRef = useRef<number | null>(null)
-  const linkDragRef = useRef<NoteLinkDragSession | null>(null)
+  const [connectionPreview, setConnectionPreview] = useState<ConnectionPreview | null>(null)
+  const [connectionPreviewLeaving, setConnectionPreviewLeaving] = useState(false)
+  const connectionPreviewTimerRef = useRef<number | null>(null)
+  const connectionDragRef = useRef<ConnectionDragSession | null>(null)
   /** 当前 hover 的笔记连接线 id，供 Delete 删除 */
   const hoveredLinkRef = useRef<string | null>(null)
   /** 滚轮/触控板手势会话：一次连续手势沿用首次判定，避免指针移到卡片上后改变行为 */
@@ -402,7 +424,7 @@ function CanvasInner() {
     velocityY: 0,
   })
   /** 连线拖拽结束时间：抑制随后补发的 click 改变选中态 */
-  const lastLinkDragEndRef = useRef(0)
+  const lastConnectionDragEndRef = useRef(0)
 
   // 空格按住时左键可平移（由 capture 逻辑接管）；平时只有中键平移，左键空白用于拖动/点击判定
 
@@ -525,7 +547,7 @@ function CanvasInner() {
   ])
 
   /** 记录连接线 hover：Delete 时只删除当前悬停的那条连线 */
-  const handleNoteLinkHover = useCallback((linkId: string | null) => {
+  const handleConnectionHover = useCallback((linkId: string | null) => {
     hoveredLinkRef.current = linkId
   }, [])
 
@@ -548,8 +570,13 @@ function CanvasInner() {
       event.stopPropagation()
       hoveredLinkRef.current = null
       const state = useGraphStore.getState()
-      state.pushUndo('删除连接')
-      void state.deleteNoteLink(linkId)
+      // 通用连接直接删边；旧 NoteLink id 走兼容接口
+      if (state.edges.some((edge) => edge.id === linkId)) {
+        void state.deleteEdge(linkId)
+      } else {
+        state.pushUndo('删除连接')
+        void state.deleteNoteLink(linkId)
+      }
     }
     // capture 阶段先于 App 的 window 冒泡监听
     window.addEventListener('keydown', handleKeyDown, true)
@@ -560,16 +587,13 @@ function CanvasInner() {
    * 从连接点开始一次连线拖拽：记录起点并挂载全局指针监听，
    * 预览线、吸附与松手判定都在这里完成。
    */
-  const beginNoteLinkDrag = useCallback(
-    (payload: NoteLinkStartPayload) => {
-      if (linkDragRef.current) return
+  const beginConnectionDrag = useCallback(
+    (payload: ConnectionStartPayload) => {
+      if (connectionDragRef.current) return
       const initialState = useGraphStore.getState()
       const card = initialState.nodes.find((item) => item.id === payload.nodeId)
       const container = containerRef.current
       if (!card || !container) return
-      // 起点类型必须与卡片类型一致
-      const nodeType = card.data.node.nodeType
-      if (payload.kind === 'answer' ? nodeType !== 'chat' : nodeType !== 'note') return
 
       const rect = nodeRect(
         card,
@@ -578,10 +602,7 @@ function CanvasInner() {
       )
       // 连接点尺寸随卡片字号缩放，端点必须用同一比例计算圆心
       const linkScale = (initialState.preferences.cardFontSize || 14) / 14
-      const origin =
-        payload.kind === 'answer'
-          ? answerLinkAnchor(rect, linkScale)
-          : noteLinkAnchor(rect, linkScale)
+      const origin = connectionAnchor(rect, payload.side, linkScale)
       const bounds = container.getBoundingClientRect()
 
       /** 画布坐标 → 画布容器内的屏幕坐标，按当前视口换算 */
@@ -593,140 +614,150 @@ function CanvasInner() {
         }
       }
 
-      /** 找指针附近最近的可连接连接点：指针落在卡片矩形内或连接点 24px 内吸附 */
+      /** 找指针附近最近的可连接点：指针落在卡片矩形内或连接点 24px 内吸附 */
       const findSnap = (
         pointerFlow: { x: number; y: number },
         zoom: number,
-      ): { nodeId: string; anchor: { x: number; y: number } } | null => {
+      ): {
+        nodeId: string
+        side: ConnectionSide
+        anchor: { x: number; y: number }
+      } | null => {
         const current = useGraphStore.getState()
         const collapsedHeight = collapsedCardHeight(current.preferences.cardFontSize)
-        // 回答端只能连笔记，笔记端只能连回答
-        const wantNote = payload.kind === 'answer'
-        let best: { nodeId: string; anchor: { x: number; y: number } } | null = null
-        let bestDistance = NOTE_LINK_SNAP_SCREEN + 1
+        const scale = (current.preferences.cardFontSize || 14) / 14
+        let best: {
+          nodeId: string
+          side: ConnectionSide
+          anchor: { x: number; y: number }
+        } | null = null
+        let bestDistance = CONNECTION_SNAP_SCREEN + 1
         // 指针整张卡片范围内优先吸附；多张卡片重叠时取连接点最近者
-        let inside: { nodeId: string; anchor: { x: number; y: number } } | null = null
+        let inside: {
+          nodeId: string
+          side: ConnectionSide
+          anchor: { x: number; y: number }
+        } | null = null
         let insideDistance = Number.POSITIVE_INFINITY
-        const linkScale = (current.preferences.cardFontSize || 14) / 14
         for (const item of current.nodes) {
-          const isNote = item.data.node.nodeType === 'note'
-          if (isNote !== wantNote) continue
-          // 折叠卡片不显示笔记连接点，不作为吸附目标
-          if (!isNote && item.data.node.collapsed) continue
+          if (item.id === payload.nodeId) continue
           const targetRect = nodeRect(item, current.cardSize, collapsedHeight)
-          const anchor = isNote
-            ? noteLinkAnchor(targetRect, linkScale)
-            : answerLinkAnchor(targetRect, linkScale)
-          const distance = Math.hypot(anchor.x - pointerFlow.x, anchor.y - pointerFlow.y) * zoom
-          if (distance <= NOTE_LINK_SNAP_SCREEN && distance < bestDistance) {
-            bestDistance = distance
-            best = { nodeId: item.id, anchor }
-          }
-          if (pointInRect(pointerFlow, targetRect) && distance < insideDistance) {
-            insideDistance = distance
-            inside = { nodeId: item.id, anchor }
+          for (const side of ['left', 'right'] as const) {
+            const anchor = connectionAnchor(targetRect, side, scale)
+            const distance =
+              Math.hypot(anchor.x - pointerFlow.x, anchor.y - pointerFlow.y) * zoom
+            if (distance <= CONNECTION_SNAP_SCREEN && distance < bestDistance) {
+              bestDistance = distance
+              best = { nodeId: item.id, side, anchor }
+            }
+            if (pointInRect(pointerFlow, targetRect) && distance < insideDistance) {
+              insideDistance = distance
+              inside = { nodeId: item.id, side, anchor }
+            }
           }
         }
         return inside ?? best
       }
 
-      /** 命中任意目标类型卡片的矩形（用于松手时不需要精确落在连接点） */
-      const findNodeAt = (
-        pointerFlow: { x: number; y: number },
-        wantNote: boolean,
-      ): GraphFlowNode | null => {
+      /** 命中任意目标卡片的矩形（用于松手时不需要精确落在连接点） */
+      const findNodeAt = (pointerFlow: { x: number; y: number }): GraphFlowNode | null => {
         const current = useGraphStore.getState()
         const collapsedHeight = collapsedCardHeight(current.preferences.cardFontSize)
         // 后创建的节点通常在上层，倒序命中
         for (let index = current.nodes.length - 1; index >= 0; index -= 1) {
           const item = current.nodes[index]
-          const isNote = item.data.node.nodeType === 'note'
-          if (isNote !== wantNote) continue
-          if (!isNote && item.data.node.collapsed) continue
-          if (pointInRect(pointerFlow, nodeRect(item, current.cardSize, collapsedHeight))) return item
+          if (item.id === payload.nodeId) continue
+          if (pointInRect(pointerFlow, nodeRect(item, current.cardSize, collapsedHeight))) {
+            return item
+          }
         }
         return null
       }
 
-      linkDragRef.current = {
+      connectionDragRef.current = {
         nodeId: payload.nodeId,
-        kind: payload.kind,
+        side: payload.side,
         origin,
         pointerFlow: screenToFlowPosition({ x: payload.clientX, y: payload.clientY }),
         snappedNodeId: null,
+        snappedSide: null,
         snappedAnchor: null,
       }
 
       // 上一次的淡出计时未结束时先清掉，新的预览立即出现
-      if (linkPreviewTimerRef.current !== null) {
-        window.clearTimeout(linkPreviewTimerRef.current)
-        linkPreviewTimerRef.current = null
+      if (connectionPreviewTimerRef.current !== null) {
+        window.clearTimeout(connectionPreviewTimerRef.current)
+        connectionPreviewTimerRef.current = null
       }
-      setLinkPreviewLeaving(false)
-      setLinkPreview({
+      setConnectionPreviewLeaving(false)
+      setConnectionPreview({
         start: toScreen(origin),
         end: {
           x: payload.clientX - bounds.left,
           y: payload.clientY - bounds.top,
         },
-        sourceKind: payload.kind,
+        sourceSide: payload.side,
+        targetSide: payload.side === 'left' ? 'right' : 'left',
       })
-      setNoteLinkDragSignal({
+      setConnectionDragSignal({
         active: true,
-        sourceKind: payload.kind,
         sourceNodeId: payload.nodeId,
+        sourceSide: payload.side,
         snappedNodeId: null,
+        snappedSide: null,
       })
 
       const handleMove = (event: PointerEvent) => {
-        const session = linkDragRef.current
+        const session = connectionDragRef.current
         if (!session) return
         const pointerFlow = screenToFlowPosition({ x: event.clientX, y: event.clientY })
         const zoom = getViewport().zoom
         const snapped = findSnap(pointerFlow, zoom)
         session.pointerFlow = pointerFlow
         session.snappedNodeId = snapped?.nodeId ?? null
+        session.snappedSide = snapped?.side ?? null
         session.snappedAnchor = snapped?.anchor ?? null
         const endFlow = snapped ? snapped.anchor : pointerFlow
-        setLinkPreview({
+        setConnectionPreview({
           start: toScreen(session.origin),
           end: toScreen(endFlow),
-          sourceKind: session.kind,
+          sourceSide: session.side,
+          targetSide:
+            snapped?.side ?? (session.side === 'left' ? 'right' : 'left'),
         })
-        setNoteLinkDragSignal({
+        setConnectionDragSignal({
           active: true,
-          sourceKind: session.kind,
           sourceNodeId: session.nodeId,
+          sourceSide: session.side,
           snappedNodeId: session.snappedNodeId,
+          snappedSide: session.snappedSide,
         })
       }
 
-      /** 连接切换：已存在则断开，不存在则新建 */
-      const connect = (answerNodeId: string, noteNodeId: string) => {
+      /** 同一对卡片只保留一条连接：已存在（任意方向）再拖一次即断开 */
+      const toggleConnection = (targetId: string) => {
         const current = useGraphStore.getState()
-        const existing = current.links.find(
-          (link) => link.answerNodeId === answerNodeId && link.noteNodeId === noteNodeId,
+        const existing = current.edges.find(
+          (edge) =>
+            (edge.sourceId === payload.nodeId && edge.targetId === targetId) ||
+            (edge.sourceId === targetId && edge.targetId === payload.nodeId),
         )
         if (existing) {
-          // 重复连接同一条线：视为断开已有连接
-          current.pushUndo('删除连接')
-          void current.deleteNoteLink(existing.id)
-          current.showToast('已断开连接')
+          void current.deleteEdge(existing.id)
           return
         }
-        current.pushUndo('连接笔记')
-        void current.createNoteLink(answerNodeId, noteNodeId)
+        void current.createEdge(payload.nodeId, targetId)
       }
 
       const finish = (event: PointerEvent | null) => {
-        const session = linkDragRef.current
+        const session = connectionDragRef.current
         if (!session) return
         window.removeEventListener('pointermove', handleMove)
         window.removeEventListener('pointerup', handleUp)
         window.removeEventListener('pointercancel', handleCancel)
-        linkDragRef.current = null
+        connectionDragRef.current = null
         // 抑制松手后补发的 click，避免误改选中态或清空选择
-        lastLinkDragEndRef.current = performance.now()
+        lastConnectionDragEndRef.current = performance.now()
 
         const zoom = getViewport().zoom
         const pointerFlow = event
@@ -736,47 +767,55 @@ function CanvasInner() {
         const snapped = event
           ? findSnap(pointerFlow, zoom)
           : session.snappedNodeId && session.snappedAnchor
-            ? { nodeId: session.snappedNodeId, anchor: session.snappedAnchor }
+            ? {
+                nodeId: session.snappedNodeId,
+                side: session.snappedSide ?? 'left',
+                anchor: session.snappedAnchor,
+              }
             : null
-        const endFlow = snapped ? snapped.anchor : pointerFlow
+        const targetNode = snapped?.nodeId
+          ? null
+          : findNodeAt(pointerFlow)
+        const targetId = snapped?.nodeId ?? targetNode?.id ?? null
+        const targetAnchor = snapped?.anchor ??
+          (targetNode
+            ? connectionAnchor(
+                nodeRect(
+                  targetNode,
+                  useGraphStore.getState().cardSize,
+                  collapsedCardHeight(useGraphStore.getState().preferences.cardFontSize),
+                ),
+                (session.side === 'left' ? 'right' : 'left'),
+                (useGraphStore.getState().preferences.cardFontSize || 14) / 14,
+              )
+            : pointerFlow)
+        const endFlow = targetId ? targetAnchor : pointerFlow
 
         // 结束高亮；预览线保留 140ms 做淡出
-        setNoteLinkDragSignal({ active: false, sourceKind: null, sourceNodeId: null, snappedNodeId: null })
-        setLinkPreview({
+        setConnectionDragSignal({
+          active: false,
+          sourceNodeId: null,
+          sourceSide: null,
+          snappedNodeId: null,
+          snappedSide: null,
+        })
+        setConnectionPreview({
           start: toScreen(session.origin),
           end: toScreen(endFlow),
-          sourceKind: session.kind,
+          sourceSide: session.side,
+          targetSide: session.snappedSide ?? (session.side === 'left' ? 'right' : 'left'),
         })
-        setLinkPreviewLeaving(true)
-        if (linkPreviewTimerRef.current !== null) {
-          window.clearTimeout(linkPreviewTimerRef.current)
+        setConnectionPreviewLeaving(true)
+        if (connectionPreviewTimerRef.current !== null) {
+          window.clearTimeout(connectionPreviewTimerRef.current)
         }
-        linkPreviewTimerRef.current = window.setTimeout(() => {
-          linkPreviewTimerRef.current = null
-          setLinkPreview(null)
-          setLinkPreviewLeaving(false)
+        connectionPreviewTimerRef.current = window.setTimeout(() => {
+          connectionPreviewTimerRef.current = null
+          setConnectionPreview(null)
+          setConnectionPreviewLeaving(false)
         }, 140)
 
-        const current = useGraphStore.getState()
-        if (session.kind === 'note') {
-          // 从笔记端出发：命中任意回答卡片即可，未命中则取消
-          const answerId = snapped?.nodeId ?? findNodeAt(pointerFlow, false)?.id ?? null
-          if (answerId) connect(answerId, session.nodeId)
-          return
-        }
-
-        // 从回答端出发：命中任意笔记卡片即可
-        const noteId = snapped?.nodeId ?? findNodeAt(pointerFlow, true)?.id ?? null
-        if (noteId) {
-          connect(session.nodeId, noteId)
-          return
-        }
-        // 未命中笔记卡片：按设置（或按住 Shift）创建空白笔记并连接
-        const action = current.preferences.noteLinkReleaseAction
-        const shouldCreate =
-          action === 'note' || (action === 'shift-note' && (event?.shiftKey ?? false))
-        if (!shouldCreate) return
-        void current.createNoteLinkedTo(pointerFlow.x, pointerFlow.y, session.nodeId)
+        if (targetId) toggleConnection(targetId)
       }
 
       const handleUp = (event: PointerEvent) => finish(event)
@@ -792,11 +831,11 @@ function CanvasInner() {
   // 节点内连接点按下后广播开始事件
   useEffect(() => {
     const handleStart = (event: Event) => {
-      beginNoteLinkDrag((event as CustomEvent<NoteLinkStartPayload>).detail)
+      beginConnectionDrag((event as CustomEvent<ConnectionStartPayload>).detail)
     }
-    window.addEventListener(NOTE_LINK_START_EVENT, handleStart)
-    return () => window.removeEventListener(NOTE_LINK_START_EVENT, handleStart)
-  }, [beginNoteLinkDrag])
+    window.addEventListener(CONNECTION_START_EVENT, handleStart)
+    return () => window.removeEventListener(CONNECTION_START_EVENT, handleStart)
+  }, [beginConnectionDrag])
 
   /** 停止当前平移惯性动画 */
   const stopInertia = useCallback(() => {
@@ -1259,13 +1298,14 @@ function CanvasInner() {
           const last = lastClickRef.current
           if (last && now - last.time <= preferences.doubleClickMs) {
             lastClickRef.current = null
-            // 避免双击触发 onPaneClick 清空刚创建的笔记选中态
+            // 双击空白：打开「新建」二级菜单，由用户选择卡片类型
             suppressPaneClickRef.current = true
-            const position = screenToFlowPosition({
+            setCardMenu({
+              nodeId: null,
               x: event.clientX,
               y: event.clientY,
+              newCard: true,
             })
-            void createNoteAt(position.x, position.y)
           } else {
             lastClickRef.current = { time: now, x: event.clientX, y: event.clientY }
           }
@@ -1275,7 +1315,6 @@ function CanvasInner() {
       pointerRef.current = null
     },
     [
-      createNoteAt,
       preferences.doubleClickMs,
       preferences.dragDriftDistance,
       screenToFlowPosition,
@@ -1496,16 +1535,15 @@ function CanvasInner() {
     ],
   )
 
-  /** 连线拖拽中：已有 note-link 整体变淡，预览线单独绘制 */
-  const noteLinkDragging = linkPreview !== null
+  /** 连线拖拽中：已有连线整体变淡，预览线单独绘制 */
+  const connectionDragging = connectionPreview !== null
 
   // 预览线路径：曲线用 bezier，直角线用 0 圆角 smoothstep；坐标已是画布容器内屏幕坐标
   const previewPath = useMemo(() => {
-    if (!linkPreview) return ''
-    const { start, end, sourceKind } = linkPreview
-    // 回答端从右侧出线，笔记端从左侧出线
-    const sourcePosition = sourceKind === 'answer' ? Position.Right : Position.Left
-    const targetPosition = sourceKind === 'answer' ? Position.Left : Position.Right
+    if (!connectionPreview) return ''
+    const { start, end, sourceSide, targetSide } = connectionPreview
+    const sourcePosition = sourceSide === 'left' ? Position.Left : Position.Right
+    const targetPosition = targetSide === 'left' ? Position.Left : Position.Right
     const params = {
       sourceX: start.x,
       sourceY: start.y,
@@ -1517,12 +1555,11 @@ function CanvasInner() {
     return preferences.noteLinkStyle === 'curved'
       ? getBezierPath(params)[0]
       : getSmoothStepPath({ ...params, borderRadius: 0 })[0]
-  }, [linkPreview, preferences.noteLinkStyle])
+  }, [connectionPreview, preferences.noteLinkStyle])
 
   // 卡片之间为主链/分支实线；卡片指向 ghost 的连线复用主链边并保持虚线
   const edges = useMemo<Edge[]>(() => {
-    const { cardWidth, cardHeight, cardGap, connectionStyle, edgeColor, edgeWidth } = preferences
-    const visual = { color: edgeColor, width: edgeWidth }
+    const { cardWidth, cardHeight, edgeColor, edgeWidth } = preferences
     // ghost 障碍矩形与 GhostNode 的尺寸同步按字号缩放
     const ghostScale = cardFontScale(preferences.cardFontSize)
     const collapsedHeight = collapsedCardHeight(preferences.cardFontSize)
@@ -1535,7 +1572,9 @@ function CanvasInner() {
         node.nodeType === 'note'
           ? {
               width: node.width ?? NOTE_DEFAULT_WIDTH,
-              height: node.height ?? NOTE_DEFAULT_HEIGHT,
+              height: node.collapsed
+                ? collapsedHeight
+                : (node.height ?? NOTE_DEFAULT_HEIGHT),
             }
           : { width: cardWidth, height: node.collapsed ? collapsedHeight : cardHeight }
       rects.set(item.id, { x: item.position.x, y: item.position.y, ...size })
@@ -1549,90 +1588,32 @@ function CanvasInner() {
       })
     }
 
-    /** 障碍列表：排除边的 source 与 target 两个节点 */
-    const obstaclesOf = (sourceId: string, targetId: string): Rect[] => {
-      const list: Rect[] = []
-      rects.forEach((rect, id) => {
-        if (id !== sourceId && id !== targetId) list.push(rect)
-      })
-      return list
-    }
-
-    // 按父节点分组子卡片，按创建时间升序：第一个为主链，其余为分支
-    const childrenByParent = new Map<string, GraphFlowNode[]>()
-    for (const item of nodes) {
-      const parentId = item.data.node.parentId
-      if (!parentId) continue
-      const group = childrenByParent.get(parentId) ?? []
-      group.push(item)
-      childrenByParent.set(parentId, group)
+    /** 选择两张卡片之间距离最近的一对连接点（顶部左右两端） */
+    const chooseSides = (
+      sourceRect: Rect,
+      targetRect: Rect,
+    ): { sourceSide: ConnectionSide; targetSide: ConnectionSide } => {
+      const linkScale = (preferences.cardFontSize || 14) / 14
+      let best: { sourceSide: ConnectionSide; targetSide: ConnectionSide } = {
+        sourceSide: 'right',
+        targetSide: 'left',
+      }
+      let bestDistance = Number.POSITIVE_INFINITY
+      for (const sourceSide of ['left', 'right'] as const) {
+        for (const targetSide of ['left', 'right'] as const) {
+          const from = connectionAnchor(sourceRect, sourceSide, linkScale)
+          const to = connectionAnchor(targetRect, targetSide, linkScale)
+          const distance = (from.x - to.x) ** 2 + (from.y - to.y) ** 2
+          if (distance < bestDistance) {
+            bestDistance = distance
+            best = { sourceSide, targetSide }
+          }
+        }
+      }
+      return best
     }
 
     const result: Edge[] = []
-
-    childrenByParent.forEach((children, parentId) => {
-      const parentRect = rects.get(parentId)
-      if (!parentRect) return
-      children.sort((a, b) =>
-        (a.data.node.createdAt ?? '').localeCompare(b.data.node.createdAt ?? ''),
-      )
-
-      children.forEach((child, index) => {
-        const id = `${parentId}-${child.id}`
-        const obstacles = obstaclesOf(parentId, child.id)
-        const childRect = rects.get(child.id)
-        // 第一子卡片永远是主干（左→右、与父卡片同线）；其余为分支头
-        const isMain = index === 0
-
-        // 共用母线：主链保持直连，全部非主干分支共用同一条母线
-        if (connectionStyle === 'bus' && !isMain) {
-          result.push({
-            id,
-            source: parentId,
-            target: child.id,
-            type: 'bus',
-            sourceHandle: 'source-right',
-            targetHandle: 'target-left',
-            data: {
-              obstacles,
-              style: visual,
-              // 母线位于父卡片与右侧子卡片列的中点，全部兄弟分支共用同一 x
-              gutterX: parentRect.x + parentRect.width + cardGap / 2,
-            },
-          })
-          return
-        }
-
-        // 主链：始终保持父右 → 子左
-        if (isMain) {
-          result.push({
-            id,
-            source: parentId,
-            target: child.id,
-            type: 'main',
-            sourceHandle: 'source-right',
-            targetHandle: 'target-left',
-            data: { obstacles, style: visual },
-          })
-          return
-        }
-
-        // 直接分支：子卡片中心在父卡片上方则从上边出线，否则从下边出线
-        const parentCenterY = parentRect.y + parentRect.height / 2
-        const childAbove = childRect
-          ? childRect.y + childRect.height / 2 <= parentCenterY
-          : false
-        result.push({
-          id,
-          source: parentId,
-          target: child.id,
-          type: 'direct',
-          sourceHandle: childAbove ? 'source-top' : 'source-bottom',
-          targetHandle: childAbove ? 'target-bottom' : 'target-top',
-          data: { obstacles, style: visual },
-        })
-      })
-    })
 
     for (const ghost of ghosts) {
       const parentId = ghost.data.parentId
@@ -1640,40 +1621,46 @@ function CanvasInner() {
         id: `${parentId}-${ghost.id}`,
         source: parentId,
         target: ghost.id,
-        type: 'main',
+        type: 'ghost',
         // ghost 只有左侧 target 锚点，不指定 targetHandle 时自动取第一个
-        sourceHandle: 'source-right',
-        data: {
-          obstacles: obstaclesOf(parentId, ghost.id),
-          style: { ...visual, dashed: true },
-        },
+        sourceHandle: 'conn-right-source',
       })
     }
 
     // 回答卡片与笔记卡片之间的连接：端点由两侧卡片内的连接点 Handle 定位
-    for (const link of links) {
-      if (!rects.has(link.answerNodeId) || !rects.has(link.noteNodeId)) continue
+    // 所有卡片连接统一从通用边渲染：同一套连接点、颜色、粗细与样式
+    for (const edge of edgesData) {
+      const source = nodes.find((item) => item.id === edge.sourceId)
+      const target = nodes.find((item) => item.id === edge.targetId)
+      if (!source || !target) continue
+      const sourceRect = rects.get(edge.sourceId)
+      const targetRect = rects.get(edge.targetId)
+      if (!sourceRect || !targetRect) continue
+      const { sourceSide, targetSide } = chooseSides(sourceRect, targetRect)
+      // 附件 ↔ 附件之间没有上下文关系，不显示方向箭头
+      const bothAttachments =
+        source.data.node.nodeType === 'note' && target.data.node.nodeType === 'note'
       result.push({
-        // 直接用后端连接 id，hover 回传后 Delete 可以按真实 id 删除
-        id: link.id,
-        source: link.answerNodeId,
-        target: link.noteNodeId,
-        type: 'note-link',
-        sourceHandle: 'note-link-out',
-        targetHandle: 'note-link-in',
+        id: edge.id,
+        source: edge.sourceId,
+        target: edge.targetId,
+        type: 'connection',
+        sourceHandle: `conn-${sourceSide}-source`,
+        targetHandle: `conn-${targetSide}-target`,
         data: {
-          linkId: link.id,
-          color: preferences.noteLinkColor,
-          width: preferences.noteLinkWidth,
+          linkId: edge.id,
+          color: edgeColor,
+          width: edgeWidth,
           orthogonal: preferences.noteLinkStyle === 'orthogonal',
-          dimmed: noteLinkDragging,
-          onHoverChange: handleNoteLinkHover,
+          dimmed: connectionDragging,
+          showArrow: !bothAttachments,
+          onHoverChange: handleConnectionHover,
         },
       })
     }
 
     return result
-  }, [nodes, ghosts, preferences, links, noteLinkDragging, handleNoteLinkHover])
+  }, [nodes, ghosts, preferences, edgesData, connectionDragging, handleConnectionHover])
 
   // 拖拽开始：确定本次要移动的集合（自身子树或多选集合的子树），记录初始坐标
   const handleNodeDragStart = useCallback((_event: MouseEvent | TouchEvent, node: Node) => {
@@ -1823,21 +1810,19 @@ function CanvasInner() {
     [applyDragOffset, savePosition],
   )
 
-  // 自动重排：只在聊天卡片参与布局（ghost 跟随父卡片占位），笔记保持原位
+  // 自动重排：按 DAG 边分层，串联链路向右延伸、并联兄弟纵向堆叠
   const handleAutoLayout = useCallback(async () => {
     // 动画进行中忽略重复点击，避免两段插值互相覆盖
     if (layoutAnimationRef.current !== null) return
     const state = useGraphStore.getState()
-    const positions = computeAutoLayout(
+    const positions = computeDagLayout(
       state.nodes,
+      state.edges,
       state.cardSize,
-      state.preferences.connectionStyle,
       state.preferences.cardGap,
       cardFontScale(state.preferences.cardFontSize),
       collapsedCardHeight(state.preferences.cardFontSize),
     )
-    // 笔记不参与排版，但按母卡片的平均位移跟随平移，无连接时保持原位
-    followNotesWithLinks(state.nodes, state.links, positions)
     if (positions.size === 0) return
     // 整理会改变全部坐标，先压入撤销快照
     state.pushUndo('自动整理')
@@ -2046,9 +2031,104 @@ function CanvasInner() {
       if (viewportTimerRef.current !== null) window.clearTimeout(viewportTimerRef.current)
       if (inertiaRef.current !== null) window.cancelAnimationFrame(inertiaRef.current)
       if (layoutAnimationRef.current !== null) window.cancelAnimationFrame(layoutAnimationRef.current)
-      if (linkPreviewTimerRef.current !== null) window.clearTimeout(linkPreviewTimerRef.current)
+      if (connectionPreviewTimerRef.current !== null) window.clearTimeout(connectionPreviewTimerRef.current)
     }
   }, [])
+
+  /** 画布粘贴：输入框内不拦截；文件与文本分别生成对应笔记卡片 */
+  const handleCanvasPaste = useCallback(
+    (event: CanvasPasteEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, [contenteditable="true"]')) return
+      const clipboard = event.clipboardData
+      if (!clipboard) return
+
+      const files: File[] = []
+      const seen = new Set<string>()
+      const addFile = (file: File) => {
+        const key = `${file.name}:${file.size}:${file.lastModified}`
+        if (seen.has(key)) return
+        seen.add(key)
+        files.push(file)
+      }
+      for (const file of Array.from(clipboard.files ?? [])) addFile(file)
+      for (const item of clipboard.items) {
+        if (item.kind !== 'file') continue
+        const file = item.getAsFile()
+        if (file) addFile(file)
+      }
+
+      const point = screenToFlowPosition(lastPointerClientRef.current)
+      if (files.length > 0) {
+        event.preventDefault()
+        files.forEach((file, index) => {
+          void (async () => {
+            try {
+              const attachment = await api.uploadAttachment(file, { parse: false })
+              const noteKind =
+                attachment.kind === 'image' ||
+                attachment.kind === 'video' ||
+                attachment.kind === 'audio'
+                  ? attachment.kind
+                  : 'file'
+              await createNoteFromPaste(
+                point.x + index * (NOTE_DEFAULT_WIDTH + 40),
+                point.y,
+                { noteKind, attachmentId: attachment.id },
+              )
+            } catch (err) {
+              console.warn('粘贴文件失败', err)
+              useGraphStore.getState().showToast('粘贴文件失败')
+            }
+          })()
+        })
+        return
+      }
+
+      const text = clipboard.getData('text/plain')
+      if (text.trim()) {
+        event.preventDefault()
+        void createNoteFromPaste(point.x, point.y, { noteKind: 'text', content: text })
+      }
+    },
+    [createNoteFromPaste, screenToFlowPosition],
+  )
+
+  /** 空白画布右键菜单：在菜单坐标创建起始对话卡片 */
+  const handleCreateStartCard = useCallback(() => {
+    if (!cardMenu) return
+    const point = screenToFlowPosition({ x: cardMenu.x, y: cardMenu.y })
+    void createStartCard(point.x, point.y)
+  }, [cardMenu, createStartCard, screenToFlowPosition])
+
+  /** 空白画布右键菜单：在菜单坐标创建空白附件卡片 */
+  const handleCreateAttachmentCard = useCallback(() => {
+    if (!cardMenu) return
+    const point = screenToFlowPosition({ x: cardMenu.x, y: cardMenu.y })
+    void createNoteFromPaste(point.x, point.y, { noteKind: 'blank' })
+  }, [cardMenu, createNoteFromPaste, screenToFlowPosition])
+
+  /** 空白画布右键菜单：在菜单坐标创建文字附件卡片（界面称「笔记卡片」） */
+  const handleCreateTextCard = useCallback(() => {
+    if (!cardMenu) return
+    const point = screenToFlowPosition({ x: cardMenu.x, y: cardMenu.y })
+    void createNoteFromPaste(point.x, point.y, { noteKind: 'text' })
+  }, [cardMenu, createNoteFromPaste, screenToFlowPosition])
+
+  /** 附件卡片右键「重新上传」：通知对应卡片打开隐藏的文件选择框 */
+  const handleReuploadNote = useCallback((nodeId: string) => {
+    window.dispatchEvent(new CustomEvent(NOTE_REUPLOAD_EVENT, { detail: { nodeId } }))
+  }, [])
+
+  // 画布本身不接收键盘焦点，粘贴统一在 window 上监听；输入框与模态关闭时交给原逻辑
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      if (document.querySelector('[data-modal-open="true"]')) return
+      handleCanvasPaste(event)
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [handleCanvasPaste])
 
   return (
     <div
@@ -2068,7 +2148,10 @@ function CanvasInner() {
       onPointerUpCapture={handleSpacePanEnd}
       onPointerCancelCapture={handleSpacePanEnd}
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
+      onPointerMove={(event) => {
+        lastPointerClientRef.current = { x: event.clientX, y: event.clientY }
+        handlePointerMove(event)
+      }}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
       onDragOver={handleDragOver}
@@ -2111,7 +2194,7 @@ function CanvasInner() {
           // 拖拽松手后浏览器仍可能补发 click，此时保持原来的多选集合
           if (performance.now() - lastDragEndRef.current < 100) return
           // 连线拖拽结束后同样忽略补发的 click
-          if (performance.now() - lastLinkDragEndRef.current < 150) return
+          if (performance.now() - lastConnectionDragEndRef.current < 150) return
           if (event.ctrlKey || event.metaKey) {
             toggleSelected(node.id)
           } else {
@@ -2119,14 +2202,14 @@ function CanvasInner() {
           }
         }}
         onPaneClick={() => {
-          setCardMenu(null)
-          // 平移刚结束的那次点击不算取消选择
+          // 双击新建菜单刚打开时，忽略补发的空白点击
           if (suppressPaneClickRef.current) {
             suppressPaneClickRef.current = false
             return
           }
           // 连线拖拽松手后补发的点击同样不取消选择
-          if (performance.now() - lastLinkDragEndRef.current < 150) return
+          if (performance.now() - lastConnectionDragEndRef.current < 150) return
+          setCardMenu(null)
           clearSelection()
         }}
         onNodeDragStart={(event, node) => {
@@ -2136,15 +2219,12 @@ function CanvasInner() {
         onNodeDrag={handleNodeDrag}
         onNodeDragStop={handleNodeDragStop}
         onNodeContextMenu={(event, node) => {
-          // 所有节点都阻止浏览器菜单：聊天卡片显示完整操作，其余节点只提供「自动整理」
+          // 所有卡片都阻止浏览器菜单：对话与附件卡片都提供折叠与自动整理
           event.preventDefault()
-          if (node.type === 'card') {
-            const data = node.data as CardFlowNode['data']
-            if (data.node.nodeType === 'chat') {
-              bumpUiLayer(node.id)
-              setCardMenu({ nodeId: node.id, x: event.clientX, y: event.clientY })
-              return
-            }
+          if (node.type === 'card' || node.type === 'note') {
+            bumpUiLayer(node.id)
+            setCardMenu({ nodeId: node.id, x: event.clientX, y: event.clientY })
+            return
           }
           setCardMenu({ nodeId: null, x: event.clientX, y: event.clientY })
         }}
@@ -2304,7 +2384,19 @@ function CanvasInner() {
               ? {
                   collapsed: menuNode.collapsed,
                   branchAbove: menuNode.branchAbove,
-                  showBranchAbove: menuNode.parentId !== null,
+                  showBranchAbove:
+                    menuNode.nodeType === 'chat' && menuNode.parentId !== null,
+                  onReupload:
+                    menuNode.nodeType === 'note' &&
+                    menuNode.noteKind !== 'text' &&
+                    menuNode.noteKind !== 'blank'
+                      ? () => handleReuploadNote(menuNode.id)
+                      : undefined,
+                  markdown: menuNode.noteMarkdown,
+                  onToggleMarkdown:
+                    menuNode.nodeType === 'note' && menuNode.noteKind === 'text'
+                      ? () => void toggleNoteMarkdown(menuNode.id)
+                      : undefined,
                   onToggleCollapsed: () => void toggleCollapsed(menuNode.id),
                   onToggleBranchAbove: () => void toggleBranchAbove(menuNode.id),
                 }
@@ -2314,21 +2406,25 @@ function CanvasInner() {
             setCardMenu(null)
             void handleAutoLayout()
           }}
+          onCreateChatCard={handleCreateStartCard}
+          onCreateTextCard={handleCreateTextCard}
+          onCreateAttachmentCard={handleCreateAttachmentCard}
+          initialNewMenu={cardMenu.newCard}
           onClose={() => setCardMenu(null)}
         />
       )}
 
       {/* 连线预览：画布容器内屏幕坐标，随视口换算并随手势实时更新 */}
-      {linkPreview && (
+      {connectionPreview && (
         <svg
-          className={['note-link-preview', linkPreviewLeaving ? 'is-leaving' : ''].join(' ')}
+          className={['connection-preview', connectionPreviewLeaving ? 'is-leaving' : ''].join(' ')}
           aria-hidden="true"
         >
           <path
             d={previewPath}
             fill="none"
             stroke="var(--accent)"
-            strokeWidth={preferences.noteLinkWidth}
+            strokeWidth={preferences.edgeWidth}
             strokeLinecap="round"
             strokeLinejoin="round"
           />

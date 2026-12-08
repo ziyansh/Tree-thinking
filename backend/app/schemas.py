@@ -63,6 +63,8 @@ class AttachmentDTO(CamelModel):
     file_id: str | None = None
     # 是否已解析出 fileId
     parsed: bool = False
+    # 桌面端链接附件的原始绝对路径；服务器模式为空
+    local_path: str | None = None
 
 
 class ProjectOut(CamelModel):
@@ -170,14 +172,24 @@ class NodeOut(CamelModel):
     collapsed: bool = False
     # 自动整理时是否把该分支排到父卡片所在分支的上方
     branch_above: bool = False
+    # 文字附件卡片是否按 Markdown 渲染（支持 LaTeX 公式）
+    note_markdown: bool = False
 
-    @field_validator("collapsed", "branch_above", mode="before")
+    @field_validator("collapsed", "branch_above", "note_markdown", mode="before")
     @classmethod
     def _null_flag(cls, value: Any) -> Any:
         """旧库补列后历史行为 NULL，按 False 处理。"""
         return bool(value) if value is not None else False
     # 节点类型：chat（问答卡片）/ note（笔记卡片）
     node_type: str = "chat"
+    # 笔记子类型：text / image / video / audio / file；chat 节点忽略
+    note_kind: str = "text"
+
+    @field_validator("note_kind", mode="before")
+    @classmethod
+    def _null_note_kind(cls, value: Any) -> Any:
+        """旧库/旧对象没有 note_kind 时按 text 处理。"""
+        return value if isinstance(value, str) and value else "text"
     # 笔记卡片的独立宽高；聊天卡片为空
     width: float | None = None
     height: float | None = None
@@ -258,12 +270,16 @@ class NodePatch(CamelModel):
     # 折叠卡片（只保留标题）与「整理分支到上方」开关
     collapsed: bool | None = None
     branch_above: bool | None = None
+    # 文字附件卡片是否按 Markdown 渲染
+    note_markdown: bool | None = None
     title: str | None = None
     # 用户原始提问（卡片顶部抽屉编辑后重新提交）
     prompt: str | None = None
     # 重新提交时整体覆盖附件 id 列表
     attachments: list[str] | None = None
     content: str | None = None
+    # 附件卡片子类型：blank / text / image / video / audio / file
+    note_kind: str | None = None
     width: float | None = None
     height: float | None = None
     suggestions: list[Suggestion] | None = None
@@ -272,10 +288,54 @@ class NodePatch(CamelModel):
 
 
 class NoteCreate(CamelModel):
-    """新建笔记卡片请求：画布坐标。"""
+    """新建附件卡片请求：画布坐标、子类型与可选附件。"""
 
     x: float
     y: float
+    note_kind: str = "text"
+    # 附件 id 列表；附件笔记最多 1 个
+    attachments: list[str] = []
+    # 文本笔记正文
+    content: str = ""
+
+
+class AttachmentLinkCreate(CamelModel):
+    """桌面端链接附件：登记本地文件路径，不复制文件本体。"""
+
+    path: str
+    name: str = ""
+    mime: str = ""
+    # true 时保持「粘贴即解析」；false 时提交提问后再解析
+    parse: bool = True
+
+
+class StartCardCreate(CamelModel):
+    """新建起始对话卡片请求：画布坐标。"""
+
+    x: float
+    y: float
+
+
+class EdgeOut(CamelModel):
+    """通用卡片连接 DTO：source -> target。"""
+
+    id: str
+    project_id: str
+    source_id: str
+    target_id: str
+
+
+class EdgeCreate(CamelModel):
+    """新建一条通用连接：source -> target。"""
+
+    source_id: str
+    target_id: str
+
+
+class EdgesSync(CamelModel):
+    """全量覆盖连接（撤销用）。"""
+
+    edges: list[EdgeCreate] = []
 
 
 class NoteLinkOut(CamelModel):
@@ -328,7 +388,9 @@ class NodeRestoreItem(CamelModel):
     pinned: bool = False
     collapsed: bool = False
     branch_above: bool = False
+    note_markdown: bool = False
     node_type: str = "chat"
+    note_kind: str = "text"
     width: float | None = None
     height: float | None = None
     x: float = 0
@@ -339,6 +401,8 @@ class RestoreRequest(CamelModel):
     """批量恢复节点请求，用于前端撤销「删除」。"""
 
     nodes: list[NodeRestoreItem] = []
+    # 随节点一起恢复的连接
+    edges: list[EdgeCreate] = []
 
 
 class NodeQuestion(CamelModel):
@@ -434,6 +498,8 @@ class SettingsPatch(CamelModel):
     canvas_style: Literal["none", "dots"] | None = None
     # 模型搜索上限：注入模型的资料条数，0 表示不设限（服务层夹到 0–50）
     search_limit: int | None = None
+    # 粘贴/选择文件时是否立即调用外部 Files API 解析附件；默认关闭
+    auto_parse_attachments: bool | None = None
 
     @field_validator("edge_color", "note_link_color")
     @classmethod
@@ -506,7 +572,9 @@ class ImportNode(CamelModel):
     pinned: bool = False
     collapsed: bool = False
     branch_above: bool = False
+    note_markdown: bool = False
     node_type: str = "chat"
+    note_kind: str = "text"
     width: float | None = None
     height: float | None = None
     x: float = 0
@@ -517,6 +585,7 @@ class ImportPayload(CamelModel):
     """导入请求体：与 GET /api/projects/{id}/export 的输出结构一致。
 
     app/version 给默认值，缺失时由接口返回 400 可读错误而不是 422。
+    v1 使用 parentId + links；v2 使用 edges。
     """
 
     app: str = ""
@@ -524,5 +593,7 @@ class ImportPayload(CamelModel):
     exported_at: str | None = None
     project: ImportProject = ImportProject()
     nodes: list[ImportNode] = []
-    # 笔记连接：引用的是导入文件里的旧节点 id
+    # v1 兼容字段
     links: list[NoteLinkCreate] = []
+    # v2 通用连接
+    edges: list[EdgeCreate] = []

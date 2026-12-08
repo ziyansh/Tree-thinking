@@ -5,8 +5,11 @@ import { MOCK_ARK_MODELS } from '../api/mock'
 import { streamAnswer } from '../api/sse'
 import type {
   ArkModelInfo,
+  AttachmentDTO,
+  EdgeDTO,
   ExportFile,
   NodeDTO,
+  NoteKind,
   NoteLinkDTO,
   ProjectDTO,
   SettingsDTO,
@@ -68,7 +71,6 @@ export type Preferences = Pick<
   | 'cardWidth'
   | 'cardHeight'
   | 'cardGap'
-  | 'connectionStyle'
   | 'doubleClickMs'
   | 'dragDriftDelayMs'
   | 'dragDriftDistance'
@@ -80,9 +82,6 @@ export type Preferences = Pick<
   | 'edgeWidth'
   | 'edgeColor'
   | 'noteLinkStyle'
-  | 'noteLinkWidth'
-  | 'noteLinkColor'
-  | 'noteLinkReleaseAction'
   | 'themeMode'
   | 'timeFormat'
   | 'provider'
@@ -94,6 +93,8 @@ export type Preferences = Pick<
   | 'panInertiaCoefficient'
   | 'canvasStyle'
   | 'searchLimit'
+  | 'autoParseAttachments'
+  | 'maxUploadMb'
 >
 
 /** 与后端默认值保持一致，读取设置失败时沿用 */
@@ -101,7 +102,6 @@ const DEFAULT_PREFERENCES: Preferences = {
   cardWidth: DEFAULT_CARD_SIZE.width,
   cardHeight: DEFAULT_CARD_SIZE.height,
   cardGap: 80,
-  connectionStyle: 'direct',
   doubleClickMs: 300,
   dragDriftDelayMs: 0,
   dragDriftDistance: 10,
@@ -111,11 +111,8 @@ const DEFAULT_PREFERENCES: Preferences = {
   undoSteps: 10,
   themeHue: 173,
   edgeWidth: 1.5,
-  edgeColor: '#3a3f4a',
+  edgeColor: '#454549',
   noteLinkStyle: 'orthogonal',
-  noteLinkWidth: 1.5,
-  noteLinkColor: '#3a3f4a',
-  noteLinkReleaseAction: 'none',
   themeMode: 'system',
   timeFormat: '24h',
   provider: 'deepseek',
@@ -127,6 +124,8 @@ const DEFAULT_PREFERENCES: Preferences = {
   panInertiaCoefficient: 0.5,
   canvasStyle: 'none',
   searchLimit: 50,
+  autoParseAttachments: false,
+  maxUploadMb: 20,
 }
 
 /** 从设置 DTO 中摘出偏好字段，保证 store 与后端返回值同形 */
@@ -135,7 +134,6 @@ function pickPreferences(settings: SettingsDTO): Preferences {
     cardWidth: settings.cardWidth,
     cardHeight: settings.cardHeight,
     cardGap: settings.cardGap,
-    connectionStyle: settings.connectionStyle,
     doubleClickMs: settings.doubleClickMs,
     dragDriftDelayMs: settings.dragDriftDelayMs,
     dragDriftDistance: settings.dragDriftDistance,
@@ -147,9 +145,6 @@ function pickPreferences(settings: SettingsDTO): Preferences {
     edgeWidth: settings.edgeWidth,
     edgeColor: settings.edgeColor,
     noteLinkStyle: settings.noteLinkStyle ?? 'orthogonal',
-    noteLinkWidth: settings.noteLinkWidth ?? 1.5,
-    noteLinkColor: settings.noteLinkColor ?? '#3a3f4a',
-    noteLinkReleaseAction: settings.noteLinkReleaseAction ?? 'none',
     themeMode: settings.themeMode,
     timeFormat: settings.timeFormat,
     provider: settings.provider,
@@ -161,6 +156,8 @@ function pickPreferences(settings: SettingsDTO): Preferences {
     panInertiaCoefficient: settings.panInertiaCoefficient ?? 0.5,
     canvasStyle: settings.canvasStyle ?? 'none',
     searchLimit: settings.searchLimit ?? 0,
+    autoParseAttachments: settings.autoParseAttachments ?? false,
+    maxUploadMb: settings.maxUploadMb ?? 20,
   }
 }
 
@@ -170,7 +167,6 @@ function mergePreferences(base: Preferences, patch: SettingsPatch): Preferences 
     cardWidth: patch.cardWidth ?? base.cardWidth,
     cardHeight: patch.cardHeight ?? base.cardHeight,
     cardGap: patch.cardGap ?? base.cardGap,
-    connectionStyle: patch.connectionStyle ?? base.connectionStyle,
     doubleClickMs: patch.doubleClickMs ?? base.doubleClickMs,
     dragDriftDelayMs: patch.dragDriftDelayMs ?? base.dragDriftDelayMs,
     dragDriftDistance: patch.dragDriftDistance ?? base.dragDriftDistance,
@@ -182,9 +178,6 @@ function mergePreferences(base: Preferences, patch: SettingsPatch): Preferences 
     edgeWidth: patch.edgeWidth ?? base.edgeWidth,
     edgeColor: patch.edgeColor ?? base.edgeColor,
     noteLinkStyle: patch.noteLinkStyle ?? base.noteLinkStyle,
-    noteLinkWidth: patch.noteLinkWidth ?? base.noteLinkWidth,
-    noteLinkColor: patch.noteLinkColor ?? base.noteLinkColor,
-    noteLinkReleaseAction: patch.noteLinkReleaseAction ?? base.noteLinkReleaseAction,
     themeMode: patch.themeMode ?? base.themeMode,
     timeFormat: patch.timeFormat ?? base.timeFormat,
     provider: patch.provider ?? base.provider,
@@ -196,6 +189,9 @@ function mergePreferences(base: Preferences, patch: SettingsPatch): Preferences 
     panInertiaCoefficient: patch.panInertiaCoefficient ?? base.panInertiaCoefficient,
     canvasStyle: patch.canvasStyle ?? base.canvasStyle,
     searchLimit: patch.searchLimit ?? base.searchLimit,
+    autoParseAttachments: patch.autoParseAttachments ?? base.autoParseAttachments,
+    // 上传上限由后端配置，前端补丁不修改
+    maxUploadMb: base.maxUploadMb,
   }
 }
 
@@ -216,6 +212,7 @@ const controllers = new Map<string, AbortController>()
 interface UndoEntry {
   nodes: NodeDTO[]
   links: NoteLinkDTO[]
+  edges: EdgeDTO[]
   label: string
   cardSize: { width: number; height: number }
 }
@@ -230,6 +227,7 @@ type NodePatchBody = {
   pinned?: boolean
   collapsed?: boolean
   branchAbove?: boolean
+  noteMarkdown?: boolean
   title?: string
   prompt?: string
   content?: string
@@ -271,6 +269,7 @@ function buildUndoPatch(node: NodeDTO, snapshot: NodeDTO): NodePatchBody | null 
   if (node.nodeType === 'note') {
     if (node.width !== snapshot.width && snapshot.width !== null) patch.width = snapshot.width
     if (node.height !== snapshot.height && snapshot.height !== null) patch.height = snapshot.height
+    if (node.noteMarkdown !== snapshot.noteMarkdown) patch.noteMarkdown = snapshot.noteMarkdown
   }
   if (JSON.stringify(node.suggestions) !== JSON.stringify(snapshot.suggestions)) {
     patch.suggestions = snapshot.suggestions
@@ -335,8 +334,10 @@ interface GraphState {
   projects: ProjectDTO[]
   currentProjectId: string | null
   nodes: GraphFlowNode[]
-  /** 回答卡片与笔记卡片之间的连接 */
+  /** 回答卡片与笔记卡片之间的旧连接视图 */
   links: NoteLinkDTO[]
+  /** 通用卡片连接：任意 chat / note 之间的 DAG 边 */
+  edges: EdgeDTO[]
   /** 主选中：最后点击的卡片，供底部追问条绑定 */
   selectedNodeId: string | null
   /** 多选集合；主选中始终包含在内 */
@@ -405,6 +406,8 @@ interface GraphState {
   toggleCollapsed: (nodeId: string) => Promise<void>
   /** 乐观切换「整理分支到上方」，失败回滚 */
   toggleBranchAbove: (nodeId: string) => Promise<void>
+  /** 乐观切换文字附件卡片的 Markdown 渲染，失败回滚 */
+  toggleNoteMarkdown: (nodeId: string) => Promise<void>
   /** 批量删除选中的卡片（含未选中分支时二次确认） */
   deleteSelected: () => Promise<void>
   /** 提交问题：待输入节点写入问题，已有问答的节点新建子卡片；返回要生成回答的节点 id */
@@ -445,10 +448,26 @@ interface GraphState {
   deleteNoteLink: (linkId: string) => Promise<void>
   /** 全量覆盖笔记连接（撤销恢复用），失败只提示 */
   syncNoteLinks: (links: { answerNodeId: string; noteNodeId: string }[]) => Promise<void>
+  /** 建立任意两张卡片之间的通用连接 */
+  createEdge: (sourceId: string, targetId: string) => Promise<void>
+  /** 删除单条通用连接（乐观更新，失败回滚） */
+  deleteEdge: (edgeId: string) => Promise<void>
+  /** 全量覆盖通用连接（撤销恢复用） */
+  syncEdges: (edges: { sourceId: string; targetId: string }[]) => Promise<void>
+  /** 在画布指定坐标新建没有父节点的起始对话卡片 */
+  createStartCard: (x: number, y: number) => Promise<void>
+  /** 画布粘贴：按内容创建文本 / 图片 / 视频 / 音频 / 文件笔记卡片 */
+  createNoteFromPaste: (
+    x: number,
+    y: number,
+    input: { noteKind: NoteKind; content?: string; attachmentId?: string },
+  ) => Promise<void>
   /** 更新笔记标题（乐观更新，失败回滚） */
   updateNoteTitle: (nodeId: string, title: string) => Promise<void>
   /** 更新笔记正文（乐观更新，失败回滚） */
   updateNoteContent: (nodeId: string, content: string) => Promise<void>
+  /** 空白附件卡片选择文件后写入附件并切换为对应子类型 */
+  updateNoteAttachment: (nodeId: string, attachment: AttachmentDTO) => Promise<void>
   /** 更新笔记独立尺寸，最小 280×240，无上限 */
   updateNoteSize: (nodeId: string, width: number, height: number) => Promise<void>
   runAnswer: (nodeId: string) => Promise<void>
@@ -490,10 +509,14 @@ export const useGraphStore = create<GraphState>()((set, get) => {
   })
 
   /** 新建笔记并写入 store（不含撤销与错误提示，供 createNoteAt / createNoteLinkedTo 复用） */
-  const createNoteNode = async (x: number, y: number): Promise<NodeDTO | null> => {
+  const createNoteNode = async (
+    x: number,
+    y: number,
+    input?: { noteKind?: NoteKind; content?: string; attachments?: string[] },
+  ): Promise<NodeDTO | null> => {
     const projectId = get().currentProjectId
     if (!projectId) return null
-    const note = await api.createNote(projectId, { x, y })
+    const note = await api.createNote(projectId, { x, y, ...input })
     // 新建后立即选中，用户可直接编辑标题与正文
     set((state) => ({
       nodes: [...state.nodes, toFlowNode(note)],
@@ -501,6 +524,12 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       selectedNodeIds: [note.id],
     }))
     return note
+  }
+
+  /** 重新拉取通用连接，保证分支/粘贴创建后的边与后端一致 */
+  const refreshEdges = async (projectId: string) => {
+    const edges = await api.listEdges(projectId)
+    set({ edges })
   }
 
   /** 调用后端建立笔记连接并写入本地，失败时提示（不处理撤销） */
@@ -518,6 +547,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
           ? state.links
           : [...state.links, link],
       }))
+      await refreshEdges(projectId)
       return link
     } catch (err) {
       console.warn('创建笔记连接失败', err)
@@ -531,6 +561,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
     currentProjectId: null,
     nodes: [],
     links: [],
+    edges: [],
     selectedNodeId: null,
     selectedNodeIds: [],
     isStreamingIds: [],
@@ -564,6 +595,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
         currentProjectId: id,
         nodes,
         links: graph.links ?? [],
+        edges: graph.edges ?? [],
         selectedNodeId: root?.id ?? null,
         selectedNodeIds: root ? [root.id] : [],
         isStreamingIds: [],
@@ -589,9 +621,10 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       )
       // 连接关系同样深拷贝，撤销时按快照全量覆盖
       const links: NoteLinkDTO[] = JSON.parse(JSON.stringify(get().links))
+      const edges: EdgeDTO[] = JSON.parse(JSON.stringify(get().edges))
       const stack = undoStacks.get(projectId) ?? []
       // 卡片尺寸一并快照，撤销「调整卡片大小」时可恢复全局尺寸
-      stack.push({ nodes: snapshot, links, label, cardSize: { ...get().cardSize } })
+      stack.push({ nodes: snapshot, links, edges, label, cardSize: { ...get().cardSize } })
       const depth = Math.max(1, get().preferences.undoSteps)
       while (stack.length > depth) stack.shift()
       undoStacks.set(projectId, stack)
@@ -657,7 +690,14 @@ export const useGraphStore = create<GraphState>()((set, get) => {
           const ordered = [...deleted].sort((a, b) =>
             (a.createdAt ?? '').localeCompare(b.createdAt ?? ''),
           )
-          await api.restoreNodes(projectId, ordered)
+          await api.restoreNodes(
+            projectId,
+            ordered,
+            entry.edges.map((edge) => ({
+              sourceId: edge.sourceId,
+              targetId: edge.targetId,
+            })),
+          )
         }
 
         // 逐节点回写字段差异（坐标、固定、标题、正文、尺寸、候选方向）
@@ -675,17 +715,17 @@ export const useGraphStore = create<GraphState>()((set, get) => {
 
       // 节点恢复完成后按快照全量覆盖连接；失败只提示，不阻塞节点恢复
       try {
-        const links = await api.syncNoteLinks(
+        const edges = await api.syncEdges(
           projectId,
-          entry.links.map((link) => ({
-            answerNodeId: link.answerNodeId,
-            noteNodeId: link.noteNodeId,
+          entry.edges.map((edge) => ({
+            sourceId: edge.sourceId,
+            targetId: edge.targetId,
           })),
         )
-        set({ links })
+        set({ edges })
       } catch (err) {
-        console.warn('撤销笔记连接失败', err)
-        get().showToast('恢复笔记连接失败')
+        console.warn('撤销通用连接失败', err)
+        get().showToast('恢复连接失败')
       }
 
       set((state) => ({
@@ -747,6 +787,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
         currentProjectId: graph.project.id,
         nodes,
         links: graph.links ?? [],
+        edges: graph.edges ?? [],
         selectedNodeId: root?.id ?? null,
         selectedNodeIds: root ? [root.id] : [],
         isStreamingIds: [],
@@ -935,44 +976,62 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       }
     },
 
+    toggleNoteMarkdown: async (nodeId) => {
+      const node = get().nodes.find((item) => item.id === nodeId)?.data.node
+      if (!node || node.nodeType !== 'note') return
+      const noteMarkdown = !node.noteMarkdown
+      get().pushUndo(noteMarkdown ? '启用 Markdown 渲染' : '关闭 Markdown 渲染')
+      // 先本地切换，保证右键菜单勾选与正文渲染即时响应，失败再回滚
+      patchNode(nodeId, (current) => ({ ...current, noteMarkdown }))
+      try {
+        const updated = await api.patchNode(nodeId, { noteMarkdown })
+        patchNode(nodeId, (current) => ({ ...current, ...updated }))
+      } catch (err) {
+        console.warn('切换 Markdown 渲染失败', err)
+        dropLastUndo(get().currentProjectId)
+        patchNode(nodeId, (current) => ({ ...current, noteMarkdown: node.noteMarkdown }))
+        window.alert('切换 Markdown 渲染失败，请稍后重试')
+      }
+    },
+
     deleteSelected: async () => {
-      const { nodes, selectedNodeIds } = get()
+      const { nodes, edges, selectedNodeIds } = get()
       const selected = new Set(selectedNodeIds)
       if (selected.size === 0) return
 
-      // 删除根：选中且父节点未被选中的卡片（其余选中项都是它的后代，由后端级联删除）
+      // 只删除「选中集合里没有选中父节点」的根，其余由后端级联
       const roots = nodes
         .filter((item) => {
           if (!selected.has(item.id)) return false
-          const parentId = item.data.node.parentId
-          return !(parentId && selected.has(parentId))
+          return !edges.some(
+            (edge) => edge.targetId === item.id && selected.has(edge.sourceId),
+          )
         })
         .map((item) => item.id)
-        .filter((id) => {
-          // 元问题卡片后端不允许删除，直接剔除
-          const node = nodes.find((item) => item.id === id)?.data.node
-          return !(node && node.parentId === null && node.nodeType === 'chat')
-        })
-      if (roots.length === 0) {
-        window.alert('元问题卡片不能删除')
+      if (roots.length === 0) return
+
+      // 选中集合之外仍有下游卡片时先确认
+      const hasUnselectedDescendants = edges.some(
+        (edge) => selected.has(edge.sourceId) && !selected.has(edge.targetId),
+      )
+      if (
+        hasUnselectedDescendants &&
+        !window.confirm('所选卡片包含未选中的下游卡片，是否连同它们一起删除？')
+      ) {
         return
       }
 
-      const removing = collectSubtree(nodes, roots)
-      // 选中集合之外仍存在后代时先确认，取消则完全不做删除
-      if ([...removing].some((id) => !selected.has(id))) {
-        if (!window.confirm('所选卡片包含未选中的分支，是否连同分支一起删除？')) return
-      }
-
-      // 先终止相关流式请求，避免删除后仍有事件写回已被移除的节点
       get().pushUndo('批量删除')
-      for (const id of removing) {
+      for (const id of selected) {
         controllers.get(id)?.abort()
         controllers.delete(id)
       }
 
+      let deleted = new Set(selected)
       try {
-        await Promise.all(roots.map((id) => api.deleteNode(id)))
+        const results = await Promise.all(roots.map((id) => api.deleteNode(id)))
+        const returned = results.flatMap((result) => result.deletedIds ?? [])
+        if (returned.length > 0) deleted = new Set(returned)
       } catch (err) {
         console.warn('批量删除失败', err)
         dropLastUndo(get().currentProjectId)
@@ -981,11 +1040,14 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       }
 
       set((state) => ({
-        nodes: state.nodes.filter((item) => !removing.has(item.id)),
-        links: dropLinksForNodes(state.links, removing),
+        nodes: state.nodes.filter((item) => !deleted.has(item.id)),
+        links: dropLinksForNodes(state.links, deleted),
+        edges: state.edges.filter(
+          (edge) => !deleted.has(edge.sourceId) && !deleted.has(edge.targetId),
+        ),
         selectedNodeId: null,
         selectedNodeIds: [],
-        isStreamingIds: state.isStreamingIds.filter((id) => !removing.has(id)),
+        isStreamingIds: state.isStreamingIds.filter((id) => !deleted.has(id)),
       }))
     },
 
@@ -1002,8 +1064,12 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       if (node.status === 'input') {
         const updated = await api.setNodeQuestion(nodeId, text, attachmentIds)
         patchNode(nodeId, (current) => ({ ...current, ...updated }))
-        // 根问题变化后同步画布摘要，侧边栏无需重新拉取列表即可显示
-        if (node.parentId === null && node.nodeType === 'chat') {
+        // 最早起始卡片的问题变化后同步画布摘要，多起始卡片互不覆盖
+        const roots = get()
+          .nodes.map((item) => item.data.node)
+          .filter((item) => item.parentId === null && item.nodeType === 'chat')
+          .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
+        if (roots[0]?.id === node.id) {
           set((state) => ({
             projects: state.projects.map((project) =>
               project.id === projectId ? { ...project, rootQuestion: text } : project,
@@ -1027,6 +1093,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
         selectedNodeId: child.id,
         selectedNodeIds: [child.id],
       }))
+      await refreshEdges(projectId)
       return child.id
     },
 
@@ -1059,6 +1126,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       }))
       // 由建议派生的子卡片意味着该轮候选方向已被消费；自定义输入与分支输入同样隐藏整组
       patchNode(parentId, (node) => ({ ...node, suggestionsConsumed: true }))
+      await refreshEdges(projectId)
       // 新卡片可能压住其它卡片的提问区，交给画布检测后决定是否整理
       get().requestLayoutCheck(child.id)
 
@@ -1153,6 +1221,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
           selectedNodeIds: [child.id],
         }
       })
+      await refreshEdges(currentProjectId)
       // 新卡片可能压住其它卡片的提问区，交给画布检测后决定是否整理
       get().requestLayoutCheck(child.id)
       await get().runAnswer(child.id)
@@ -1187,10 +1256,10 @@ export const useGraphStore = create<GraphState>()((set, get) => {
     },
 
     removeDescendants: async (nodeId) => {
-      const { nodes, currentProjectId } = get()
-      const childRoots = nodes
-        .filter((item) => item.data.node.parentId === nodeId)
-        .map((item) => item.id)
+      const { nodes, edges, currentProjectId } = get()
+      const childRoots = edges
+        .filter((edge) => edge.sourceId === nodeId)
+        .map((edge) => edge.targetId)
       if (childRoots.length === 0) return
 
       // 先快照，撤销可恢复被删掉的后续卡片
@@ -1198,8 +1267,11 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       const removing = collectSubtree(nodes, childRoots)
       for (const id of removing) abortStream(id)
 
+      let deleted = new Set(removing)
       try {
-        await Promise.all(childRoots.map((id) => api.deleteNode(id)))
+        const results = await Promise.all(childRoots.map((id) => api.deleteNode(id)))
+        const returned = results.flatMap((result) => result.deletedIds ?? [])
+        if (returned.length > 0) deleted = new Set(returned)
       } catch (err) {
         console.warn('删除后续卡片失败', err)
         dropLastUndo(currentProjectId)
@@ -1208,11 +1280,14 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       }
 
       set((state) => ({
-        nodes: state.nodes.filter((item) => !removing.has(item.id)),
-        links: dropLinksForNodes(state.links, removing),
-        isStreamingIds: state.isStreamingIds.filter((id) => !removing.has(id)),
-        selectedNodeId: state.selectedNodeId && removing.has(state.selectedNodeId) ? null : state.selectedNodeId,
-        selectedNodeIds: state.selectedNodeIds.filter((id) => !removing.has(id)),
+        nodes: state.nodes.filter((item) => !deleted.has(item.id)),
+        links: dropLinksForNodes(state.links, deleted),
+        edges: state.edges.filter(
+          (edge) => !deleted.has(edge.sourceId) && !deleted.has(edge.targetId),
+        ),
+        isStreamingIds: state.isStreamingIds.filter((id) => !deleted.has(id)),
+        selectedNodeId: state.selectedNodeId && deleted.has(state.selectedNodeId) ? null : state.selectedNodeId,
+        selectedNodeIds: state.selectedNodeIds.filter((id) => !deleted.has(id)),
       }))
     },
 
@@ -1490,9 +1565,137 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       try {
         const saved = await api.syncNoteLinks(projectId, links)
         set({ links: saved })
+        await refreshEdges(projectId)
       } catch (err) {
         console.warn('同步笔记连接失败', err)
         get().showToast('同步笔记连接失败')
+      }
+    },
+
+    createEdge: async (sourceId, targetId) => {
+      const projectId = get().currentProjectId
+      if (!projectId) return
+      get().pushUndo('新增连接')
+      try {
+        const edge = await api.createEdge(projectId, { sourceId, targetId })
+        set((state) => ({
+          edges: state.edges.some((item) => item.id === edge.id)
+            ? state.edges
+            : [...state.edges, edge],
+          // 后端只在 chat -> chat 且主父为空时补上；本地同步，保证主链边与通用边一致
+          nodes: state.nodes.map((item) => {
+            const node = item.data.node
+            if (node.id !== targetId || node.parentId !== null) return item
+            if (node.nodeType !== 'chat') return item
+            const source = state.nodes.find((entry) => entry.id === sourceId)?.data.node
+            if (source?.nodeType !== 'chat') return item
+            return { ...item, data: { node: { ...node, parentId: sourceId } } }
+          }),
+        }))
+        get().showToast('连接已改变：下次提问会使用新的上下文顺序，可能造成上下文污染')
+      } catch (err) {
+        dropLastUndo(projectId)
+        console.warn('创建连接失败', err)
+        get().showToast(err instanceof ApiError ? err.message : '创建连接失败')
+      }
+    },
+
+    deleteEdge: async (edgeId) => {
+      const projectId = get().currentProjectId
+      if (!projectId) return
+      const previousEdges = get().edges
+      const previousLinks = get().links
+      const targetEdge = previousEdges.find((edge) => edge.id === edgeId)
+      if (!targetEdge) return
+      get().pushUndo('删除连接')
+      // 删除后主父节点可能改选下一条 chat 入边，本地同步 parentId，避免旧主链边残留
+      const remainingEdges = previousEdges.filter((edge) => edge.id !== edgeId)
+      const targetNode = get().nodes.find(
+        (item) => item.id === targetEdge.targetId,
+      )?.data.node
+      const nextParent =
+        targetNode?.nodeType === 'chat'
+          ? (remainingEdges.find((edge) => {
+              if (edge.targetId !== targetEdge.targetId) return false
+              const source = get().nodes.find((item) => item.id === edge.sourceId)?.data.node
+              return source?.nodeType === 'chat'
+            })?.sourceId ?? null)
+          : null
+      const patchParent = (parentId: string | null) =>
+        set((state) => ({
+          nodes: state.nodes.map((item) => {
+            const node = item.data.node
+            if (node.id !== targetEdge.targetId || node.parentId === parentId) return item
+            return { ...item, data: { node: { ...node, parentId } } }
+          }),
+        }))
+      set((state) => ({
+        edges: remainingEdges,
+        links: state.links.filter(
+          (link) =>
+            !(
+              link.answerNodeId === targetEdge.sourceId &&
+              link.noteNodeId === targetEdge.targetId
+            ),
+        ),
+      }))
+      patchParent(nextParent)
+      try {
+        await api.deleteEdge(projectId, edgeId)
+        get().showToast('连接已改变：下次提问会使用新的上下文顺序，可能造成上下文污染')
+      } catch (err) {
+        dropLastUndo(projectId)
+        console.warn('删除连接失败', err)
+        set({ edges: previousEdges, links: previousLinks })
+        patchParent(targetEdge.sourceId)
+        get().showToast('删除连接失败')
+      }
+    },
+
+    syncEdges: async (edges) => {
+      const projectId = get().currentProjectId
+      if (!projectId) return
+      try {
+        const saved = await api.syncEdges(projectId, edges)
+        set({ edges: saved })
+      } catch (err) {
+        console.warn('同步连接失败', err)
+        get().showToast('同步连接失败')
+      }
+    },
+
+    createStartCard: async (x, y) => {
+      const projectId = get().currentProjectId
+      if (!projectId) return
+      get().pushUndo('新建对话卡片')
+      try {
+        const node = await api.createStartCard(projectId, { x, y })
+        set((state) => ({
+          nodes: [...state.nodes, toFlowNode(node)],
+          selectedNodeId: node.id,
+          selectedNodeIds: [node.id],
+        }))
+      } catch (err) {
+        dropLastUndo(projectId)
+        console.warn('创建起始卡片失败', err)
+        get().showToast('创建对话卡片失败')
+      }
+    },
+
+    createNoteFromPaste: async (x, y, input) => {
+      const projectId = get().currentProjectId
+      if (!projectId) return
+      get().pushUndo('新建附件卡片')
+      try {
+        await createNoteNode(x, y, {
+          noteKind: input.noteKind,
+          content: input.content,
+          attachments: input.attachmentId ? [input.attachmentId] : [],
+        })
+      } catch (err) {
+        dropLastUndo(projectId)
+        console.warn('创建附件卡片失败', err)
+        get().showToast('创建附件卡片失败')
       }
     },
 
@@ -1526,6 +1729,29 @@ export const useGraphStore = create<GraphState>()((set, get) => {
         console.warn('更新笔记正文失败', err)
         dropLastUndo(get().currentProjectId)
         patchNode(nodeId, (current) => ({ ...current, answer: previous }))
+      }
+    },
+
+    updateNoteAttachment: async (nodeId, attachment) => {
+      const node = get().nodes.find((item) => item.id === nodeId)?.data.node
+      if (!node || node.nodeType !== 'note') return
+      const kind: NoteKind =
+        attachment.kind === 'image' ||
+        attachment.kind === 'video' ||
+        attachment.kind === 'audio'
+          ? attachment.kind
+          : 'file'
+      try {
+        const updated = await api.patchNode(nodeId, {
+          noteKind: kind,
+          attachments: [attachment.id],
+          // 空白卡片使用文件名作为默认标题
+          title: node.question || attachment.name,
+        })
+        patchNode(nodeId, (current) => ({ ...current, ...updated }))
+      } catch (err) {
+        console.warn('写入附件卡片失败', err)
+        get().showToast('写入附件卡片失败')
       }
     },
 
@@ -1729,12 +1955,7 @@ export const useGraphStore = create<GraphState>()((set, get) => {
     deleteNode: async (nodeId) => {
       const node = get().nodes.find((item) => item.id === nodeId)?.data.node
       if (!node) return
-      // 仅元问题卡片（根部的聊天卡片）不可删除；笔记没有父节点但允许删除
-      if (node.parentId === null && node.nodeType === 'chat') {
-        window.alert('元问题卡片不能删除')
-        return
-      }
-      if (!window.confirm('确定删除这张卡片及其所有分支吗？此操作不可恢复。')) return
+      if (!window.confirm('确定删除这张卡片及相关连接吗？此操作不可恢复。')) return
 
       const removing = collectSubtree(get().nodes, [nodeId])
       get().pushUndo('删除卡片')
@@ -1743,21 +1964,27 @@ export const useGraphStore = create<GraphState>()((set, get) => {
         controllers.delete(id)
       }
 
+      let deletedIds: string[]
       try {
-        await api.deleteNode(nodeId)
+        const result = await api.deleteNode(nodeId)
+        deletedIds = result.deletedIds ?? [...removing]
       } catch (err) {
         console.warn('删除节点失败', err)
         dropLastUndo(get().currentProjectId)
         return
       }
 
+      const deleted = new Set(deletedIds)
       set((state) => ({
-        nodes: state.nodes.filter((item) => !removing.has(item.id)),
-        links: dropLinksForNodes(state.links, removing),
+        nodes: state.nodes.filter((item) => !deleted.has(item.id)),
+        links: dropLinksForNodes(state.links, deleted),
+        edges: state.edges.filter(
+          (edge) => !deleted.has(edge.sourceId) && !deleted.has(edge.targetId),
+        ),
         selectedNodeId:
-          state.selectedNodeId && removing.has(state.selectedNodeId) ? null : state.selectedNodeId,
-        selectedNodeIds: state.selectedNodeIds.filter((id) => !removing.has(id)),
-        isStreamingIds: state.isStreamingIds.filter((id) => !removing.has(id)),
+          state.selectedNodeId && deleted.has(state.selectedNodeId) ? null : state.selectedNodeId,
+        selectedNodeIds: state.selectedNodeIds.filter((id) => !deleted.has(id)),
+        isStreamingIds: state.isStreamingIds.filter((id) => !deleted.has(id)),
       }))
     },
 

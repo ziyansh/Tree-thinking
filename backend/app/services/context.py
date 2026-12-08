@@ -6,9 +6,10 @@ DeepSeek 的 /chat/completions 是无状态的，每次请求都要传完整历�
 
 from typing import Callable
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import ConversationNode
+from app.models import ConversationNode, NodeEdge
 
 # 上溯层数上限，防止数据异常（断链或成环）导致死循环
 MAX_DEPTH = 200
@@ -79,3 +80,93 @@ def get_path(db: Session, node: ConversationNode) -> list[ConversationNode]:
         current = parent
     path.reverse()
     return path
+
+
+def get_ancestor_chain(db: Session, node: ConversationNode) -> list[ConversationNode]:
+    """返回当前节点的全部 chat 祖先，按稳定拓扑序。
+
+    - 沿 NodeEdge 反向遍历，收集全部祖先（含笔记）；
+    - 笔记只参与拓扑排序，不进入结果；
+    - 多父节点时按 created_at + id 稳定排序；
+    - 环或脏数据最多处理 MAX_DEPTH 层，不阻塞回答。
+    """
+    # 1) 收集祖先节点与祖先子图
+    ancestor_ids: set[str] = set()
+    stack = [node.id]
+    seen = {node.id}
+    sub_edges: list[tuple[str, str]] = []
+    while stack and len(seen) <= MAX_DEPTH:
+        target_id = stack.pop()
+        incoming = db.scalars(
+            select(NodeEdge).where(NodeEdge.target_id == target_id)
+        ).all()
+        for edge in incoming:
+            if edge.source_id not in seen:
+                seen.add(edge.source_id)
+                ancestor_ids.add(edge.source_id)
+                stack.append(edge.source_id)
+            if edge.source_id in ancestor_ids:
+                sub_edges.append((edge.source_id, target_id))
+
+    # 2) Kahn 拓扑排序（只在祖先集合内部）
+    indegree = {node_id: 0 for node_id in ancestor_ids}
+    adjacency: dict[str, list[str]] = {node_id: [] for node_id in ancestor_ids}
+    for source_id, target_id in sub_edges:
+        if source_id not in ancestor_ids or target_id not in ancestor_ids:
+            continue
+        adjacency[source_id].append(target_id)
+        indegree[target_id] = indegree.get(target_id, 0) + 1
+
+    nodes = {
+        item.id: item
+        for item in db.scalars(
+            select(ConversationNode).where(ConversationNode.id.in_(ancestor_ids))
+        ).all()
+    } if ancestor_ids else {}
+
+    def sort_key(node_id: str) -> tuple[str, str]:
+        item = nodes.get(node_id)
+        created = item.created_at.isoformat() if item and item.created_at else ""
+        return (created, node_id)
+
+    queue = sorted(
+        [node_id for node_id, degree in indegree.items() if degree == 0],
+        key=sort_key,
+    )
+    ordered: list[str] = []
+    while queue:
+        current_id = queue.pop(0)
+        ordered.append(current_id)
+        for next_id in adjacency.get(current_id, []):
+            indegree[next_id] -= 1
+            if indegree[next_id] == 0:
+                queue.append(next_id)
+        queue.sort(key=sort_key)
+
+    # 理论上不应出现环；兜底按创建时间排序，保证回答不被阻塞
+    if len(ordered) != len(ancestor_ids):
+        ordered = sorted(ancestor_ids, key=sort_key)
+
+    return [
+        nodes[node_id]
+        for node_id in ordered
+        if node_id in nodes and nodes[node_id].node_type == "chat"
+    ]
+
+
+def build_messages_from_ancestors(
+    ancestors: list[ConversationNode],
+    current: ConversationNode,
+    attachments_for: Callable[[ConversationNode], tuple[str, list[dict], list[dict]]] | None = None,
+) -> list[dict]:
+    """把全部 chat 祖先按顺序拼成 messages，最后追加当前问题。"""
+    messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    for ancestor in ancestors:
+        messages.append(
+            {"role": "user", "content": _user_content(ancestor, attachments_for)}
+        )
+        messages.append({"role": "assistant", "content": ancestor.answer})
+    messages.append(
+        {"role": "user", "content": _user_content(current, attachments_for)}
+    )
+    return messages

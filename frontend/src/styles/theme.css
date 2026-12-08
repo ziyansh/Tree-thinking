@@ -3,20 +3,20 @@
 /* 深色主题令牌（默认；未设置 data-theme 或显式 dark 时生效） */
 :root,
 [data-theme="dark"] {
-  /* 背景 */
-  --bg-canvas: #08090c;
-  --bg-panel: #0d0f13;
-  --bg-card: #12141a;
-  --bg-elevated: #181b21;
+  /* 背景：非强调色统一为中性灰 */
+  --bg-canvas: #0a0a0b;
+  --bg-panel: #121213;
+  --bg-card: #171718;
+  --bg-elevated: #1e1e20;
 
   /* 边框 */
-  --border-subtle: #24272f;
-  --border-strong: #33373f;
+  --border-subtle: #2a2a2d;
+  --border-strong: #3b3b40;
 
   /* 文字 */
-  --text-primary: #e6e8ec;
-  --text-body: #c9cbd1;
-  --text-muted: #7c818b;
+  --text-primary: #ededed;
+  --text-body: #c8c8c8;
+  --text-muted: #8a8a8a;
 
   /* 卡片正文字号，运行时由设置覆盖 */
   --card-font-size: 14px;
@@ -47,10 +47,10 @@
   --danger: #f87171;
 
   /* 连线、画布点阵与 ghost 建议箭头 */
-  --edge: #3a3f4a;
-  --dot-color: #2c313c;
-  --ghost-bg: rgba(255, 255, 255, 0.03);
-  --ghost-border: rgba(255, 255, 255, 0.07);
+  --edge: #454549;
+  --dot-color: #2e2e31;
+  --ghost-bg: rgba(255, 255, 255, 0.04);
+  --ghost-border: rgba(255, 255, 255, 0.08);
 
   color-scheme: dark;
 }
@@ -696,68 +696,59 @@ button.thinking-toggle:not(:disabled):active {
   color: var(--accent);
 }
 
-/* ---------- 笔记卡片连线（v0.3.4 / v0.3.5） ---------- */
-/* 连接点：空闲态为透明底 + 强调色边框；hover / 可连接 / 被吸附 / 起点逐级强调 */
-.react-flow__handle.note-link-handle {
-  width: calc(9px * var(--card-font-scale));
-  height: calc(9px * var(--card-font-scale));
-  min-width: calc(9px * var(--card-font-scale));
-  min-height: calc(9px * var(--card-font-scale));
+/* ---------- 卡片连接（v0.4.1） ---------- */
+/* 不可见锚点：只给 React Flow 计算连线端点，不参与命中 */
+.react-flow__handle.connection-anchor {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+/* 可见连接点：所有卡片顶部左右两个实心圆点，尺寸随字号缩放 */
+.card-connect-dot {
+  position: absolute;
   padding: 0;
-  border: 1px solid var(--accent);
   border-radius: 999px;
-  background: transparent;
-  /* React Flow 默认让连接点不可命中，这里改回可交互 */
-  pointer-events: all !important;
-  /* 高于卡片内容，避免被标题行等元素压住 */
-  z-index: 5;
+  border: 2px solid color-mix(in srgb, var(--bg-card) 82%, transparent);
+  background: var(--accent);
+  opacity: 0.85;
+  z-index: 7;
   cursor: crosshair;
   transition:
-    scale 120ms var(--motion-ease-out),
-    border-color 120ms var(--motion-ease-out),
+    opacity 120ms var(--motion-ease-out),
+    transform 120ms var(--motion-ease-out),
     background-color 120ms var(--motion-ease-out),
     box-shadow 120ms var(--motion-ease-out);
 }
 
-.react-flow__handle.note-link-handle:hover {
-  scale: 1.35;
-  border-color: var(--accent);
-  background: var(--accent-dim);
-}
-
-/* 拖拽连线期间：起点与被吸附 / 可连接的连接点使用实心强调色 + 光环 */
-.react-flow__handle.note-link-handle.is-source {
-  scale: 1.5;
-  border-color: var(--accent);
-  background: var(--accent);
+.card-connect-dot:hover {
+  opacity: 1;
+  transform: scale(1.18);
   box-shadow: 0 0 0 4px var(--accent-dim);
 }
 
-.react-flow__handle.note-link-handle.is-connectable {
-  scale: 1.45;
-  border-color: var(--accent);
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+.card-connect-dot.is-connectable {
+  opacity: 1;
+  transform: scale(1.12);
 }
 
-/* 被吸附的连接点：进一步放大并加一圈更明显的光环 */
-.react-flow__handle.note-link-handle.is-snapped {
-  scale: 1.7;
-  border-color: var(--accent);
-  background: var(--accent);
+/* 拖拽起点：最大强调，明确连线从哪个点出发 */
+.card-connect-dot.is-source {
+  opacity: 1;
+  transform: scale(1.3);
   box-shadow: 0 0 0 5px var(--accent-dim);
 }
 
-/* 正式连线：hover 高亮时颜色与粗细平滑过渡 */
-.note-link-edge-path {
-  transition:
-    stroke 120ms var(--motion-ease-out),
-    stroke-width 120ms var(--motion-ease-out),
-    opacity 120ms var(--motion-ease-out);
+/* 被吸附的目标点：进一步放大 */
+.card-connect-dot.is-snapped {
+  opacity: 1;
+  transform: scale(1.45);
+  box-shadow: 0 0 0 6px var(--accent-dim);
 }
 
 /* 预览线：画布容器内的屏幕坐标覆盖层，出现 / 消失做 140ms 淡入淡出 */
-.note-link-preview {
+.connection-preview {
   position: absolute;
   inset: 0;
   z-index: 30;
@@ -765,15 +756,15 @@ button.thinking-toggle:not(:disabled):active {
   height: 100%;
   overflow: visible;
   pointer-events: none;
-  animation: note-link-preview-in 140ms var(--motion-ease-out);
+  animation: connection-preview-in 140ms var(--motion-ease-out);
   transition: opacity 140ms var(--motion-ease-out);
 }
 
-.note-link-preview.is-leaving {
+.connection-preview.is-leaving {
   opacity: 0;
 }
 
-@keyframes note-link-preview-in {
+@keyframes connection-preview-in {
   from {
     opacity: 0;
   }
@@ -848,22 +839,22 @@ button.thinking-toggle:not(:disabled):active {
   }
 
   /* 连线预览只保留淡入淡出；连接点不做缩放，用颜色与光环区分状态 */
-  .note-link-preview {
+  .connection-preview {
     animation: reduced-fade-in 120ms linear both;
     transition-duration: 120ms;
   }
 
-  .react-flow__handle.note-link-handle {
+  .card-connect-dot {
     transition:
-      border-color 120ms linear,
+      opacity 120ms linear,
       background-color 120ms linear,
       box-shadow 120ms linear;
   }
 
-  .react-flow__handle.note-link-handle:hover,
-  .react-flow__handle.note-link-handle.is-source,
-  .react-flow__handle.note-link-handle.is-connectable,
-  .react-flow__handle.note-link-handle.is-snapped {
-    scale: 1;
+  .card-connect-dot:hover,
+  .card-connect-dot.is-source,
+  .card-connect-dot.is-connectable,
+  .card-connect-dot.is-snapped {
+    transform: none;
   }
 }

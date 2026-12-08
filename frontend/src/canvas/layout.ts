@@ -1,16 +1,17 @@
-import type { NoteLinkDTO } from '../api/types'
 import type { GraphFlowNode } from '../store/graphStore'
+import { NOTE_DEFAULT_HEIGHT, NOTE_DEFAULT_WIDTH } from '../store/graphStore'
 import { GHOST_WIDTH, collectGhostUsage, ghostGroupHeight, showsGhostGroup } from './ghosts'
 
-/** 节点 id → 左上角坐标；只包含聊天卡片，笔记不参与整理 */
+/** 节点 id → 左上角坐标；聊天卡片与笔记卡片都参与 DAG 自动整理 */
 export type LayoutPositions = Map<string, { x: number; y: number }>
 
-/** 只保留聊天卡片：笔记卡片保持原位 */
-function chatCardsOf(cards: GraphFlowNode[]): GraphFlowNode[] {
-  return cards.filter((card) => card.data.node.nodeType === 'chat')
+/** 布局只用到的边字段：source -> target */
+export interface LayoutEdge {
+  sourceId: string
+  targetId: string
 }
 
-/** 布局矩形：聊天卡片或某张卡片右侧的 ghost 组 */
+/** 布局矩形：卡片或某张卡片右侧的 ghost 组 */
 interface LayoutRect {
   id: string
   kind: 'card' | 'ghost'
@@ -20,7 +21,26 @@ interface LayoutRect {
   height: number
 }
 
-/** 收集所有聊天卡片与 ghost 组的矩形，用于碰撞检查 */
+/** 单张卡片的实际布局尺寸：聊天卡片用全局尺寸，笔记用自身尺寸 */
+function cardDimensions(
+  card: GraphFlowNode,
+  size: { width: number; height: number },
+  collapsedHeight: number,
+): { width: number; height: number } {
+  const node = card.data.node
+  if (node.nodeType === 'note') {
+    return {
+      width: node.width ?? NOTE_DEFAULT_WIDTH,
+      height: node.collapsed ? collapsedHeight : (node.height ?? NOTE_DEFAULT_HEIGHT),
+    }
+  }
+  return {
+    width: size.width,
+    height: node.collapsed ? collapsedHeight : size.height,
+  }
+}
+
+/** 收集所有卡片与 ghost 组的矩形，用于碰撞检查 */
 function collectRects(
   positions: LayoutPositions,
   cards: GraphFlowNode[],
@@ -35,24 +55,25 @@ function collectRects(
   for (const card of cards) {
     const position = positions.get(card.id)
     if (!position) continue
+    const dims = cardDimensions(card, size, collapsedHeight)
 
     rects.push({
       id: card.id,
       kind: 'card',
       x: position.x,
       y: position.y,
-      width: size.width,
-      // 折叠卡片只占标题高度，自动整理不为其预留展开后的空间
-      height: card.data.node.collapsed ? collapsedHeight : size.height,
+      width: dims.width,
+      height: dims.height,
     })
 
-    // 猜你想问组从卡片右侧一个卡片间距处开始，纵向从卡片顶部向下堆叠
+    // 猜你想问组从卡片右侧一个卡片间距处开始，纵向从卡片顶部向下堆叠；笔记没有提问区
+    if (card.data.node.nodeType !== 'chat') continue
     const hasChildren = (childCount.get(card.id) ?? 0) > 0
     if (!showsGhostGroup(card.data.node, hasChildren)) continue
     rects.push({
       id: card.id,
       kind: 'ghost',
-      x: position.x + size.width + gap,
+      x: position.x + dims.width + gap,
       y: position.y,
       width: GHOST_WIDTH * fontScale,
       height: ghostGroupHeight(card.data.node, hasChildren, usedSuggestions, fontScale),
@@ -86,13 +107,14 @@ export function newCardOverlapsGhost(
   if (!newNode) return false
 
   const { childCount, usedSuggestions } = collectGhostUsage(cards)
+  const newNodeDims = cardDimensions(newNode, size, collapsedHeight)
   const newRect: LayoutRect = {
     id: newNodeId,
     kind: 'card',
     x: newNode.position.x,
     y: newNode.position.y,
-    width: size.width,
-    height: newNode.data.node.collapsed ? collapsedHeight : size.height,
+    width: newNodeDims.width,
+    height: newNodeDims.height,
   }
 
   for (const card of cards) {
@@ -116,23 +138,21 @@ export function newCardOverlapsGhost(
   return false
 }
 
-/** 把节点及其整棵子树整体下推，保持子树内部相对位置不变 */
-function pushSubtree(
+/** 沿出边把节点及其全部后代整体下推，保持子树内部相对位置不变 */
+function pushDescendants(
   positions: LayoutPositions,
-  cards: GraphFlowNode[],
+  childrenOf: Map<string, string[]>,
   rootId: string,
   deltaY: number,
 ) {
   const ids = new Set<string>([rootId])
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const card of cards) {
-      const parentId = card.data.node.parentId
-      if (parentId && ids.has(parentId) && !ids.has(card.id)) {
-        ids.add(card.id)
-        changed = true
-      }
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const id = queue.shift() as string
+    for (const childId of childrenOf.get(id) ?? []) {
+      if (ids.has(childId)) continue
+      ids.add(childId)
+      queue.push(childId)
     }
   }
 
@@ -143,12 +163,13 @@ function pushSubtree(
 }
 
 /**
- * 碰撞检查：同列矩形相交时把较低的那个（含整棵子树）整体下推一个卡片间距，
+ * 碰撞检查：同列矩形相交时把较低的那个（含全部后代）整体下推一个卡片间距，
  * 重复直到任意卡片与卡片、卡片与 ghost 组之间都不相交。
  */
 function resolveOverlaps(
   positions: LayoutPositions,
   cards: GraphFlowNode[],
+  childrenOf: Map<string, string[]>,
   size: { width: number; height: number },
   gap: number,
   fontScale = 1,
@@ -169,7 +190,7 @@ function resolveOverlaps(
         // 按实际遮挡高度下推，折叠卡片的矮行不会被整张卡片高度撑开
         const delta = upper.y + upper.height + gap - lower.y
         if (delta <= 0) continue
-        pushSubtree(positions, cards, lower.id, delta)
+        pushDescendants(positions, childrenOf, lower.id, delta)
         pushed = true
         break
       }
@@ -179,170 +200,217 @@ function resolveOverlaps(
   }
 }
 
-/** 按父节点分组子卡片，并按创建时间升序（第一个为主干，其余为分支头） */
-function childrenByParent(cards: GraphFlowNode[]): Map<string, GraphFlowNode[]> {
-  const groups = new Map<string, GraphFlowNode[]>()
-  for (const card of cards) {
-    const parentId = card.data.node.parentId
-    if (!parentId) continue
-    const group = groups.get(parentId) ?? []
-    group.push(card)
-    groups.set(parentId, group)
-  }
-  groups.forEach((group) =>
-    group.sort((a, b) =>
-      (a.data.node.createdAt ?? '').localeCompare(b.data.node.createdAt ?? ''),
-    ),
-  )
-  return groups
+/** 节点创建时间：用于布局中的稳定排序 */
+function createdAtOf(card: GraphFlowNode): string {
+  return card.data.node.createdAt ?? ''
 }
 
 /**
- * 自动整理：两种连接方式共用「主干同线 + 分支头按 lane 堆叠」的规则。
- *
- * - 第一条未勾选「整理分支到上方」的子卡片为主干：放在父卡片正右方，与父卡片同一 y。
- * - 其余子卡片为分支头：
- *   - 勾选「整理分支到上方」的放在父卡片分支上方（负 lane，从近到远向上堆叠）；
- *   - 未勾选的按创建顺序向下堆叠；
- *   - 直接分支：落在父卡片同 x 列；共用母线：落在父卡片右侧下一列。
- * - 每行 lane 的高度取该行最高的卡片，折叠卡片只占标题高度。
+ * DAG 自动整理：
+ * 1. 连接关系以通用边为准（同时兼容仍只有 parentId 的旧数据）；
+ * 2. 按拓扑层级向右排开，串联链路自然延伸，并联兄弟在同一层纵向堆叠；
+ * 3. 层内按父节点重心排序，「整理分支到上方」的兄弟排在同层更靠上的位置；
+ * 4. 最后做碰撞消解，ghost 提问区与折叠卡片高度都参与计算。
+ * 无任何连接的游离笔记保持原位，避免自动整理把独立笔记甩到画布角落。
  */
-function lanePositions(
+export function computeDagLayout(
   cards: GraphFlowNode[],
+  edges: LayoutEdge[],
   size: { width: number; height: number },
-  connectionStyle: 'direct' | 'bus',
-  gap: number,
-  collapsedHeight: number,
-): LayoutPositions {
-  const positions: LayoutPositions = new Map()
-  const root = cards.find((card) => card.data.node.parentId === null)
-  if (!root) return positions
-
-  const groups = childrenByParent(cards)
-  const stepX = size.width + gap
-  const baseX = root.position.x
-  const baseY = root.position.y
-  const heightOf = (card: GraphFlowNode) =>
-    card.data.node.collapsed ? collapsedHeight : size.height
-
-  const laneOf = new Map<string, number>()
-  const xOf = new Map<string, number>()
-  let minLane = 0
-  let maxLane = 0
-
-  /** 递归摆放子树：先放主干，再按勾选状态向上下分配 lane */
-  const place = (card: GraphFlowNode, x: number, lane: number) => {
-    laneOf.set(card.id, lane)
-    xOf.set(card.id, x)
-
-    const children = groups.get(card.id) ?? []
-    // 第一条未勾选上方的子卡片作为主干，勾选的卡片让出主干位置
-    const mainChild = children.find((child) => !child.data.node.branchAbove)
-    if (mainChild) {
-      place(mainChild, x + stepX, lane)
-    }
-
-    for (const child of children) {
-      if (child === mainChild) continue
-      const branchX = connectionStyle === 'direct' ? x : x + stepX
-      if (child.data.node.branchAbove) {
-        minLane -= 1
-        place(child, branchX, minLane)
-      } else {
-        maxLane += 1
-        place(child, branchX, maxLane)
-      }
-    }
-  }
-
-  place(root, baseX, 0)
-
-  // 每个 lane 的实际高度取该行最高卡片（折叠卡片只按标题高度参与）
-  const laneHeights = new Map<number, number>()
-  for (const card of cards) {
-    const lane = laneOf.get(card.id)
-    if (lane === undefined) continue
-    laneHeights.set(lane, Math.max(laneHeights.get(lane) ?? 0, heightOf(card)))
-  }
-
-  const laneY = new Map<number, number>()
-  laneY.set(0, baseY)
-  for (let lane = 1; lane <= maxLane; lane += 1) {
-    const prevY = laneY.get(lane - 1) ?? baseY
-    laneY.set(lane, prevY + (laneHeights.get(lane - 1) ?? size.height) + gap)
-  }
-  for (let lane = -1; lane >= minLane; lane -= 1) {
-    const belowY = laneY.get(lane + 1) ?? baseY
-    laneY.set(lane, belowY - (laneHeights.get(lane) ?? size.height) - gap)
-  }
-
-  for (const card of cards) {
-    const lane = laneOf.get(card.id)
-    const x = xOf.get(card.id)
-    if (lane === undefined || x === undefined) continue
-    positions.set(card.id, { x, y: laneY.get(lane) ?? baseY })
-  }
-  return positions
-}
-
-/**
- * 自动整理入口：按连接方式计算聊天卡片最终坐标。
- * 元卡片保持当前位置作为基准，笔记卡片不参与布局。
- */
-export function computeAutoLayout(
-  cards: GraphFlowNode[],
-  size: { width: number; height: number },
-  connectionStyle: 'direct' | 'bus',
   gap: number,
   fontScale = 1,
   collapsedHeight = size.height,
 ): LayoutPositions {
-  const chatCards = chatCardsOf(cards)
-  const positions = lanePositions(chatCards, size, connectionStyle, gap, collapsedHeight)
-  resolveOverlaps(positions, chatCards, size, gap, fontScale, collapsedHeight)
-  return positions
-}
+  const positions: LayoutPositions = new Map()
+  if (cards.length === 0) return positions
 
-/**
- * 自动整理后让笔记跟随母卡片：
- * 收集笔记连接的全部回答卡片在布局前后的位移，取平均加到笔记原位，
- * 使笔记与母卡片作为整体平移；无连接或连接的回答未参与布局时保持原位。
- */
-export function followNotesWithLinks(
-  cards: GraphFlowNode[],
-  links: NoteLinkDTO[],
-  positions: LayoutPositions,
-): void {
-  /** 笔记 id → 连接的回答卡片 id 列表 */
-  const answersByNote = new Map<string, string[]>()
-  for (const link of links) {
-    const list = answersByNote.get(link.noteNodeId) ?? []
-    list.push(link.answerNodeId)
-    answersByNote.set(link.noteNodeId, list)
+  const byId = new Map(cards.map((card) => [card.id, card]))
+  const ids = new Set(byId.keys())
+  const parentsOf = new Map<string, string[]>()
+  const childrenOf = new Map<string, string[]>()
+  const pairKeys = new Set<string>()
+
+  const addPair = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId || !ids.has(sourceId) || !ids.has(targetId)) return
+    const key = `${sourceId}\u0000${targetId}`
+    if (pairKeys.has(key)) return
+    pairKeys.add(key)
+    const parents = parentsOf.get(targetId) ?? []
+    parents.push(sourceId)
+    parentsOf.set(targetId, parents)
+    const children = childrenOf.get(sourceId) ?? []
+    children.push(targetId)
+    childrenOf.set(sourceId, children)
   }
 
+  // 通用边为权威；旧数据可能尚未刷新 edges，用 parentId 兜底
+  for (const edge of edges) addPair(edge.sourceId, edge.targetId)
   for (const card of cards) {
-    if (card.data.node.nodeType !== 'note') continue
-    const answerIds = answersByNote.get(card.id)
-    if (!answerIds || answerIds.length === 0) continue
+    const parentId = card.data.node.parentId
+    if (parentId) addPair(parentId, card.id)
+  }
+  for (const list of parentsOf.values()) list.sort()
+  for (const list of childrenOf.values()) list.sort()
 
-    let sumX = 0
-    let sumY = 0
+  // 游离节点（既无入边也无出边）不参与重排，保持原位
+  const isolated = new Set<string>()
+  for (const card of cards) {
+    if (!parentsOf.has(card.id) && !childrenOf.has(card.id)) isolated.add(card.id)
+  }
+  const layoutCards = cards.filter((card) => !isolated.has(card.id))
+  for (const card of cards) {
+    if (isolated.has(card.id)) positions.set(card.id, { ...card.position })
+  }
+  if (layoutCards.length === 0) return positions
+
+  const inDegree = new Map<string, number>()
+  for (const card of layoutCards) {
+    inDegree.set(card.id, (parentsOf.get(card.id) ?? []).length)
+  }
+
+  // Kahn 拓扑序 + 层级：层级取所有父节点的最大值 + 1
+  const layerOf = new Map<string, number>()
+  const queue = layoutCards
+    .filter((card) => (inDegree.get(card.id) ?? 0) === 0)
+    .sort(
+      (a, b) =>
+        a.position.y - b.position.y ||
+        a.position.x - b.position.x ||
+        createdAtOf(a).localeCompare(createdAtOf(b)) ||
+        a.id.localeCompare(b.id),
+    )
+  for (const card of queue) layerOf.set(card.id, 0)
+
+  let cursor = 0
+  while (cursor < queue.length) {
+    const card = queue[cursor]
+    cursor += 1
+    for (const childId of childrenOf.get(card.id) ?? []) {
+      if (isolated.has(childId)) continue
+      const nextLayer = (layerOf.get(card.id) ?? 0) + 1
+      layerOf.set(childId, Math.max(layerOf.get(childId) ?? 0, nextLayer))
+      const remaining = (inDegree.get(childId) ?? 0) - 1
+      inDegree.set(childId, remaining)
+      if (remaining === 0) {
+        const child = byId.get(childId)
+        if (child) queue.push(child)
+      }
+    }
+  }
+
+  // 环等脏数据兜底：未分层的节点按父层 + 1 或 0 处理，保证仍能整理
+  for (const card of layoutCards) {
+    if (layerOf.has(card.id)) continue
+    let maxParentLayer = -1
+    for (const parentId of parentsOf.get(card.id) ?? []) {
+      maxParentLayer = Math.max(maxParentLayer, layerOf.get(parentId) ?? -1)
+    }
+    layerOf.set(card.id, maxParentLayer + 1)
+  }
+
+  const maxLayer = Math.max(...layoutCards.map((card) => layerOf.get(card.id) ?? 0))
+  const layers: GraphFlowNode[][] = Array.from({ length: maxLayer + 1 }, () => [])
+  for (const card of layoutCards) layers[layerOf.get(card.id) ?? 0].push(card)
+  for (const layer of layers) {
+    layer.sort(
+      (a, b) =>
+        createdAtOf(a).localeCompare(createdAtOf(b)) || a.id.localeCompare(b.id),
+    )
+  }
+
+  // X：按层向右延伸，层宽取该层最宽卡片
+  const layerX: number[] = []
+  const layerWidth: number[] = []
+  for (let index = 0; index <= maxLayer; index += 1) {
+    layerWidth[index] = Math.max(
+      ...layers[index].map((card) => cardDimensions(card, size, collapsedHeight).width),
+    )
+  }
+  const roots = layers[0]
+  const baseX = roots.length > 0 ? Math.min(...roots.map((card) => card.position.x)) : 0
+  const baseY = roots.length > 0 ? Math.min(...roots.map((card) => card.position.y)) : 0
+  layerX[0] = baseX
+  for (let index = 1; index <= maxLayer; index += 1) {
+    layerX[index] = layerX[index - 1] + layerWidth[index - 1] + gap
+  }
+
+  /** 节点父节点的平均中心 y；无父节点时回落到当前坐标 */
+  const parentCenterY = (card: GraphFlowNode): number => {
+    const parents = parentsOf.get(card.id) ?? []
+    if (parents.length === 0) return card.position.y
+    let sum = 0
     let count = 0
-    for (const answerId of answerIds) {
-      const answer = cards.find((item) => item.id === answerId)
-      const target = positions.get(answerId)
-      if (!answer || !target) continue
-      sumX += target.x - answer.position.x
-      sumY += target.y - answer.position.y
+    for (const parentId of parents) {
+      const position = positions.get(parentId)
+      const parent = byId.get(parentId)
+      if (!position || !parent) continue
+      const dims = cardDimensions(parent, size, collapsedHeight)
+      sum += position.y + dims.height / 2
       count += 1
     }
-    // 没有任何母卡片参与布局时不做移动
-    if (count === 0) continue
+    return count > 0 ? sum / count : card.position.y
+  }
 
-    positions.set(card.id, {
-      x: card.position.x + sumX / count,
-      y: card.position.y + sumY / count,
+  /** 层内排序：同父兄弟中「整理到上方」的排在前面，其余按父节点重心 */
+  const sortLayer = (layer: GraphFlowNode[]) => {
+    layer.sort((a, b) => {
+      const parentsA = parentsOf.get(a.id) ?? []
+      const parentsB = parentsOf.get(b.id) ?? []
+      const primaryA = parentsA[0] ?? ''
+      const primaryB = parentsB[0] ?? ''
+      if (primaryA === primaryB && primaryA) {
+        if (a.data.node.branchAbove !== b.data.node.branchAbove) {
+          return a.data.node.branchAbove ? -1 : 1
+        }
+      }
+      return (
+        parentCenterY(a) - parentCenterY(b) ||
+        createdAtOf(a).localeCompare(createdAtOf(b)) ||
+        a.id.localeCompare(b.id)
+      )
     })
   }
+
+  // 逐层堆叠：首层从最上方的根开始，后续层从父节点重心的最小值开始
+  for (let index = 0; index <= maxLayer; index += 1) {
+    if (index > 0) sortLayer(layers[index])
+    const desired = layers[index].map((card) => {
+      const dims = cardDimensions(card, size, collapsedHeight)
+      return index === 0 ? baseY : parentCenterY(card) - dims.height / 2
+    })
+    let y = desired.length > 0 ? Math.min(...desired) : baseY
+    layers[index].forEach((card, position) => {
+      const dims = cardDimensions(card, size, collapsedHeight)
+      // 重心法的初始位置决定堆叠起点，按顺序依次向下排开
+      y = Math.max(y, desired[position])
+      positions.set(card.id, { x: layerX[index], y })
+      y += dims.height + gap
+    })
+  }
+
+  // 再做两轮重心排序，让同层节点更贴近父节点，同时不破坏层与层的顺序
+  for (let iteration = 0; iteration < 2; iteration += 1) {
+    let changed = false
+    for (let index = 1; index <= maxLayer; index += 1) {
+      const before = layers[index].map((card) => card.id).join(',')
+      sortLayer(layers[index])
+      if (layers[index].map((card) => card.id).join(',') !== before) changed = true
+
+      const desired = layers[index].map((card) => {
+        const dims = cardDimensions(card, size, collapsedHeight)
+        return parentCenterY(card) - dims.height / 2
+      })
+      let y = desired.length > 0 ? Math.min(...desired) : baseY
+      layers[index].forEach((card, position) => {
+        const dims = cardDimensions(card, size, collapsedHeight)
+        y = Math.max(y, desired[position])
+        positions.set(card.id, { x: layerX[index], y })
+        y += dims.height + gap
+      })
+    }
+    if (!changed) break
+  }
+
+  resolveOverlaps(positions, layoutCards, childrenOf, size, gap, fontScale, collapsedHeight)
+  return positions
 }

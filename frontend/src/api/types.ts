@@ -30,6 +30,9 @@ export interface SourceDTO {
 /** 附件类型：图片 / 纯文本 / PDF / 视频 / 音频 / 其它 */
 export type AttachmentKind = 'image' | 'text' | 'pdf' | 'video' | 'audio' | 'other'
 
+/** 附件卡片子类型：空白 / 文本 / 图片 / 视频 / 音频 / 文件 */
+export type NoteKind = 'blank' | 'text' | 'image' | 'video' | 'audio' | 'file'
+
 /** 附件元信息，url 可直接用于 img src 或新窗口打开 */
 export interface AttachmentDTO {
   id: string
@@ -47,6 +50,8 @@ export interface AttachmentDTO {
   fileId?: string
   /** 纯文本类附件是否已解析完成（部分实现返回，可选） */
   parsed?: boolean
+  /** 桌面端链接附件的原始绝对路径；服务器模式为空 */
+  localPath?: string | null
 }
 
 /** 对话卡片对应的后端节点 */
@@ -74,8 +79,12 @@ export interface NodeDTO {
   collapsed: boolean
   /** 自动整理时是否把该分支排到父卡片所在分支的上方 */
   branchAbove: boolean
+  /** 文字附件卡片是否按 Markdown 渲染（支持 LaTeX 公式） */
+  noteMarkdown: boolean
   /** 节点类型：chat 问答卡片 / note 笔记卡片 */
   nodeType: 'chat' | 'note'
+  /** 笔记子类型；chat 节点为 text（忽略） */
+  noteKind: NoteKind
   /** 笔记卡片的独立宽度；问答卡片为空，使用全局卡片宽度 */
   width: number | null
   /** 笔记卡片的独立高度；问答卡片为空，使用全局卡片高度 */
@@ -111,11 +120,21 @@ export interface NoteLinkDTO {
   noteNodeId: string
 }
 
-/** 画布图数据：项目 + 全部节点（边由 parentId 在前端派生） */
+/** 通用卡片连接：source -> target，允许任意 chat / note 组合 */
+export interface EdgeDTO {
+  id: string
+  projectId: string
+  sourceId: string
+  targetId: string
+}
+
+/** 画布图数据：项目 + 全部节点（连接以 edges 为权威） */
 export interface GraphDTO {
   project: ProjectDTO
   nodes: NodeDTO[]
-  /** 回答卡片与笔记卡片之间的连接 */
+  /** 通用连接 */
+  edges: EdgeDTO[]
+  /** 旧版笔记连接兼容视图 */
   links: NoteLinkDTO[]
 }
 
@@ -235,13 +254,13 @@ export interface SettingsDTO {
   themeHue: number
   /** 回答卡片连线粗细（默认 1.5，范围 0.5–12） */
   edgeWidth: number
-  /** 回答卡片连线颜色（默认 #3a3f4a） */
+  /** 回答卡片连线颜色（默认 #454549） */
   edgeColor: string
   /** 笔记卡片连线样式（默认 orthogonal） */
   noteLinkStyle: NoteLinkStyle
   /** 笔记卡片连线粗细（默认 1.5，范围 0.5–12） */
   noteLinkWidth: number
-  /** 笔记卡片连线颜色（默认 #3a3f4a） */
+  /** 笔记卡片连线颜色（默认 #454549） */
   noteLinkColor: string
   /** 从回答卡片连接点拖出连线的释放动作（默认 none） */
   noteLinkReleaseAction: NoteLinkReleaseAction
@@ -263,6 +282,10 @@ export interface SettingsDTO {
   canvasStyle: CanvasStyle
   /** 强制搜索上限：注入模型的资料条数，1–50（仅强制搜索生效） */
   searchLimit: number
+  /** 粘贴/选择文件时是否立即调用外部 Files API 解析附件（默认关闭） */
+  autoParseAttachments: boolean
+  /** 后端配置的附件上传上限（MB，只读） */
+  maxUploadMb: number
 }
 
 /** 火山方舟模型能力信息：GET /api/ark/models 返回的单条模型 */
@@ -308,6 +331,8 @@ export interface ExportFile {
   nodes: NodeDTO[]
   /** 回答卡片与笔记卡片的连接（id 为导出时节点 id，导入由后端重映射） */
   links?: { answerNodeId: string; noteNodeId: string }[]
+  /** v2 通用连接 */
+  edges?: { sourceId: string; targetId: string }[]
 }
 
 /** 导入结果：新建的画布与根节点 id */
@@ -377,4 +402,6 @@ export interface SettingsPatch {
   canvasStyle?: CanvasStyle
   /** 强制搜索上限（注入模型的资料条数，1–50） */
   searchLimit?: number
+  /** 粘贴/选择文件时是否立即调用外部 Files API 解析附件 */
+  autoParseAttachments?: boolean
 }

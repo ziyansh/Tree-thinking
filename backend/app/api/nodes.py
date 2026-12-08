@@ -7,25 +7,26 @@ from typing import AsyncIterator, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, or_
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal, get_db
-from app.models import ConversationNode, NoteLink, Project, User
+from app.models import ConversationNode, NodeEdge, NoteLink, Project, User
 from app.schemas import NodePatch, NodeQuestion, NodeStopRequest, SuggestionRequest
 from app.services import attachments, llm, naming, suggestions
 from app.services import search as search_service
 from app.services import settings as runtime_settings
 from app.services.auth import require_user
 from app.services.citations import apply_citations
-from app.services.context import build_messages, get_path
+from app.services.context import build_messages_from_ancestors, get_ancestor_chain
 from app.services.graph import (
     NOTE_MIN_HEIGHT,
     NOTE_MIN_WIDTH,
-    collect_subtree_ids,
+    create_edge,
     get_owned_node,
     next_child_position,
     node_to_dto,
+    sync_primary_parent,
 )
 from app.services.suggestions import used_suggestion_ids
 from app.services.urls import build_url_prompt, extract_urls
@@ -179,6 +180,9 @@ def patch_node(
     if payload.attachments is not None:
         metas = attachments.resolve_ids(payload.attachments, user)
         node.attachments = json.dumps(metas, ensure_ascii=False)
+        # 附件卡片从空白转为具体类型时，标题默认使用文件名
+        if node.node_type == "note" and not node.question and metas:
+            node.question = metas[0]["name"]
     if payload.suggestions_consumed is not None:
         node.suggestions_consumed = payload.suggestions_consumed
     if payload.suggestions is not None:
@@ -191,6 +195,35 @@ def patch_node(
     if node.node_type == "note":
         if payload.content is not None:
             node.answer = payload.content
+        if payload.note_markdown is not None:
+            node.note_markdown = payload.note_markdown
+        if payload.note_kind is not None:
+            allowed_kinds = {"blank", "text", "image", "video", "audio", "file"}
+            if payload.note_kind not in allowed_kinds:
+                raise HTTPException(status_code=400, detail="未知的附件卡片类型")
+            previous_kind = node.note_kind
+            node.note_kind = payload.note_kind
+            # 空白卡片首次变成具体类型且仍是默认尺寸时，按类型默认尺寸调整
+            if (
+                previous_kind == "blank"
+                and node.note_kind != "blank"
+                and (node.width, node.height) == (320.0, 220.0)
+            ):
+                node.width, node.height = {
+                    "text": (320.0, 220.0),
+                    "image": (320.0, 260.0),
+                    "video": (320.0, 260.0),
+                    "audio": (320.0, 140.0),
+                    "file": (320.0, 160.0),
+                }[node.note_kind]
+        # 文本与空白卡片不要求附件；其余类型必须已经有附件
+        if node.note_kind not in ("text", "blank"):
+            try:
+                items = json.loads(node.attachments or "[]")
+            except ValueError:
+                items = []
+            if not items:
+                raise HTTPException(status_code=400, detail="附件卡片必须包含一个附件")
         if payload.width is not None:
             node.width = max(NOTE_MIN_WIDTH, payload.width)
         if payload.height is not None:
@@ -200,30 +233,87 @@ def patch_node(
     return node_to_dto(node)
 
 
+def _oldest_chat_root_id(db: Session, project_id: str) -> str | None:
+    """画布中最早的 chat 起始卡片 id；用于画布自动命名，避免多根互相覆盖。"""
+    return db.scalar(
+        select(ConversationNode.id)
+        .where(
+            ConversationNode.project_id == project_id,
+            ConversationNode.parent_id.is_(None),
+            ConversationNode.node_type == "chat",
+        )
+        .order_by(ConversationNode.created_at, ConversationNode.id)
+        .limit(1)
+    )
+
+
 @router.delete("/{node_id}")
 def delete_node(
     node_id: str,
     db: Session = Depends(get_db),
     user: User | None = Depends(require_user),
 ) -> dict:
-    """删除节点及其全部后代；元问题卡片（根节点）不可删除，笔记卡片可删除。"""
+    """删除节点与相关边；保留仍有其它父节点的后代，级联删除孤立后代。"""
     node = get_owned_node(db, node_id, user)
-    if node.parent_id is None and node.node_type != "note":
-        raise HTTPException(status_code=400, detail="元问题卡片不可删除")
+    project_id = node.project_id
 
-    node_ids = collect_subtree_ids(db, node.id)
-    # 被删除节点参与的回答 ↔ 笔记连接一并删除
-    db.execute(
-        delete(NoteLink).where(
-            or_(
-                NoteLink.answer_node_id.in_(node_ids),
-                NoteLink.note_node_id.in_(node_ids),
+    to_delete: set[str] = set()
+    queue = [node.id]
+    while queue:
+        current_id = queue.pop()
+        if current_id in to_delete:
+            continue
+        to_delete.add(current_id)
+        outgoing = db.scalars(
+            select(NodeEdge.target_id).where(NodeEdge.source_id == current_id)
+        ).all()
+        # 先删当前节点的全部关联边，再判断下游是否还有其它父节点
+        db.execute(
+            delete(NodeEdge).where(
+                or_(
+                    NodeEdge.source_id == current_id,
+                    NodeEdge.target_id == current_id,
+                )
             )
         )
-    )
-    db.execute(delete(ConversationNode).where(ConversationNode.id.in_(node_ids)))
+        db.flush()
+        for target_id in outgoing:
+            if target_id in to_delete:
+                continue
+            remaining = db.scalar(
+                select(func.count())
+                .select_from(NodeEdge)
+                .where(NodeEdge.target_id == target_id)
+            ) or 0
+            if remaining == 0:
+                target = db.get(ConversationNode, target_id)
+                # 笔记是用户内容，不因失去父边而自动删除
+                if target is not None and target.node_type == "note":
+                    continue
+                queue.append(target_id)
+
+    if to_delete:
+        db.execute(
+            delete(NoteLink).where(
+                or_(
+                    NoteLink.answer_node_id.in_(to_delete),
+                    NoteLink.note_node_id.in_(to_delete),
+                )
+            )
+        )
+        db.execute(
+            delete(ConversationNode).where(ConversationNode.id.in_(to_delete))
+        )
+
+    # 剩余节点可能原本以被删节点为主父，重新选一条最早入边
+    remaining_nodes = db.scalars(
+        select(ConversationNode).where(ConversationNode.project_id == project_id)
+    ).all()
+    for remaining in remaining_nodes:
+        sync_primary_parent(db, remaining)
+
     db.commit()
-    return {"ok": True, "deleted": len(node_ids)}
+    return {"ok": True, "deleted": len(to_delete), "deletedIds": list(to_delete)}
 
 
 @router.post("/{node_id}/branch")
@@ -252,6 +342,8 @@ def create_branch(
         y=y,
     )
     db.add(node)
+    db.flush()
+    create_edge(db, parent.project_id, parent, node)
     db.commit()
     db.refresh(node)
     return node_to_dto(node)
@@ -349,9 +441,12 @@ async def continue_answer(
     db.refresh(node)
 
     runtime = runtime_settings.effective(db, user)
-    # 上下文快照：路径为「根 → 当前节点」，附件按节点与当前服务商注入
-    messages = build_messages(
-        get_path(db, node),
+    # 上下文快照：全部 chat 祖先按 DAG 拓扑序；附件按节点与当前服务商注入
+    ancestors = get_ancestor_chain(db, node)
+    await attachments.ensure_parsed_for_nodes(db, [*ancestors, node], runtime)
+    messages = build_messages_from_ancestors(
+        ancestors,
+        node,
         attachments_for=lambda item: attachments.build_message_parts(
             item, runtime["provider"]
         ),
@@ -428,7 +523,7 @@ async def answer_node(
     project_id = node.project_id
     enable_title = (
         runtime["provider"] == "deepseek"
-        and node.parent_id is None
+        and node.id == _oldest_chat_root_id(db, project_id)
         and node.node_type == "chat"
         and not (node.answer or "").strip()
         and project is not None
@@ -447,10 +542,13 @@ async def answer_node(
     db.commit()
     db.refresh(node)
 
-    # 上下文快照：路径为「根 → 当前节点」，之后生成器内不再使用请求级会话
+    # 上下文快照：全部 chat 祖先按 DAG 拓扑序；之后生成器内不再使用请求级会话
     # 附件在构建 messages 时按节点与当前服务商注入（文本追加，其余转内容块）
-    messages = build_messages(
-        get_path(db, node),
+    ancestors = get_ancestor_chain(db, node)
+    await attachments.ensure_parsed_for_nodes(db, [*ancestors, node], runtime)
+    messages = build_messages_from_ancestors(
+        ancestors,
+        node,
         attachments_for=lambda item: attachments.build_message_parts(
             item, runtime["provider"]
         ),

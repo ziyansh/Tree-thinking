@@ -6,8 +6,7 @@ import type { ArkModelInfo, AttachmentDTO } from '../api/types'
 import { useGraphStore } from '../store/graphStore'
 import { markAttachmentView } from '../lib/attachmentView'
 
-/** 单文件上限与单节点附件数量上限，与后端保持一致 */
-const MAX_FILE_BYTES = 20 * 1024 * 1024
+/** 单节点附件数量上限，与后端保持一致 */
 const MAX_FILES = 10
 
 export interface AttachmentUploads {
@@ -36,6 +35,11 @@ export function useAttachmentUploads(initialItems: AttachmentDTO[] = []): Attach
 
   const addFiles = useCallback(
     async (files: File[]) => {
+      // 设置关闭时只本地保存，提交提问时才调用 Files API 解析
+      const autoParse = useGraphStore.getState().preferences.autoParseAttachments
+      // 单文件上限由后端配置（MB，1024 进制）
+      const maxMb = useGraphStore.getState().preferences.maxUploadMb || 20
+      const maxBytes = maxMb * 1024 * 1024
       const room = MAX_FILES - itemsRef.current.length
       if (room <= 0) {
         window.alert(`最多只能添加 ${MAX_FILES} 个附件`)
@@ -45,8 +49,8 @@ export function useAttachmentUploads(initialItems: AttachmentDTO[] = []): Attach
       // 先按大小过滤，超限的文件直接跳过并提示
       const accepted: File[] = []
       for (const file of files) {
-        if (file.size > MAX_FILE_BYTES) {
-          window.alert(`「${file.name}」超过 20MB，已跳过`)
+        if (file.size > maxBytes) {
+          window.alert(`「${file.name}」超过 ${maxMb}MB，已跳过`)
           continue
         }
         accepted.push(file)
@@ -61,7 +65,7 @@ export function useAttachmentUploads(initialItems: AttachmentDTO[] = []): Attach
       setUploading(true)
       for (const file of accepted) {
         try {
-          const attachment = await api.uploadAttachment(file)
+          const attachment = await api.uploadAttachment(file, { parse: autoParse })
           syncItems([...itemsRef.current, attachment])
         } catch (err) {
           window.alert(

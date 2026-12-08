@@ -4,6 +4,7 @@ import type {
   ArkModelInfo,
   AttachmentDTO,
   AuthSession,
+  EdgeDTO,
   ExportFile,
   GraphDTO,
   ImportResult,
@@ -32,6 +33,8 @@ interface MockDb {
   nodes: NodeDTO[]
   /** 回答卡片与笔记卡片之间的连接 */
   links: NoteLinkDTO[]
+  /** 通用卡片连接 */
+  edges: EdgeDTO[]
 }
 
 const nowIso = () => new Date().toISOString()
@@ -88,7 +91,9 @@ function makeRoot(projectId: string): NodeDTO {
     pinned: true,
     collapsed: false,
     branchAbove: false,
+    noteMarkdown: false,
     nodeType: 'chat',
+    noteKind: 'text',
     width: null,
     height: null,
     x: 0,
@@ -108,7 +113,7 @@ function seedDb(): MockDb {
     createdAt: nowIso(),
     updatedAt: nowIso(),
   }
-  return { projects: [project], nodes: [makeRoot(project.id)], links: [] }
+  return { projects: [project], nodes: [makeRoot(project.id)], links: [], edges: [] }
 }
 
 function saveDb(db: MockDb): void {
@@ -130,6 +135,7 @@ function loadDb(): MockDb {
           projects: parsed.projects,
           nodes: parsed.nodes,
           links: Array.isArray(parsed.links) ? parsed.links : [],
+          edges: Array.isArray(parsed.edges) ? parsed.edges : [],
         }
       }
     }
@@ -178,10 +184,10 @@ const DEFAULT_SETTINGS: SettingsDTO = {
   undoSteps: 10,
   themeHue: 173,
   edgeWidth: 1.5,
-  edgeColor: '#3a3f4a',
+  edgeColor: '#454549',
   noteLinkStyle: 'orthogonal',
   noteLinkWidth: 1.5,
-  noteLinkColor: '#3a3f4a',
+  noteLinkColor: '#454549',
   noteLinkReleaseAction: 'none',
   themeMode: 'system',
   timeFormat: '24h',
@@ -192,6 +198,8 @@ const DEFAULT_SETTINGS: SettingsDTO = {
   panInertiaCoefficient: 0.5,
   canvasStyle: 'none',
   searchLimit: 50,
+  autoParseAttachments: false,
+  maxUploadMb: 20,
 }
 
 /** 构造 mock 模型项：输出统一为文本，输入模态按官方模型表近似给出 */
@@ -339,7 +347,9 @@ function makeNode(init: Partial<NodeDTO> & { projectId: string; parentId: string
     pinned: init.pinned ?? false,
     collapsed: init.collapsed ?? false,
     branchAbove: init.branchAbove ?? false,
+    noteMarkdown: init.noteMarkdown ?? false,
     nodeType: init.nodeType ?? 'chat',
+    noteKind: init.noteKind ?? 'text',
     width: init.width ?? null,
     height: init.height ?? null,
     x: init.x ?? 0,
@@ -487,7 +497,7 @@ export const mockApi: ApiClient = {
     if (!project) throw new Error('画布不存在')
     const payload: ExportFile = {
       app: 'tree-thinking',
-      version: 1,
+      version: 2,
       exportedAt: nowIso(),
       project: { name: project.name, viewport: project.viewport },
       nodes: db.nodes.filter((item) => item.projectId === id).map((node) => ({ ...node })),
@@ -495,6 +505,9 @@ export const mockApi: ApiClient = {
       links: db.links
         .filter((link) => link.projectId === id)
         .map((link) => ({ answerNodeId: link.answerNodeId, noteNodeId: link.noteNodeId })),
+      edges: db.edges
+        .filter((edge) => edge.projectId === id)
+        .map((edge) => ({ sourceId: edge.sourceId, targetId: edge.targetId })),
     }
     return new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
   },
@@ -502,7 +515,9 @@ export const mockApi: ApiClient = {
   async importProject(payload): Promise<ImportResult> {
     await delay(160)
     if (payload.app !== 'tree-thinking') throw new Error('不是本应用导出的画布文件')
-    if (payload.version !== 1) throw new Error('不支持的导出文件版本')
+    if (payload.version !== 1 && payload.version !== 2) {
+      throw new Error('不支持的导出文件版本')
+    }
     if (!Array.isArray(payload.nodes) || payload.nodes.length === 0) {
       throw new Error('导入文件里没有节点')
     }
@@ -552,10 +567,33 @@ export const mockApi: ApiClient = {
       if (!answerNodeId || !noteNodeId) continue
       links.push({ id: uid('l'), projectId: project.id, answerNodeId, noteNodeId })
     }
+    const edgePairs: { sourceId: string; targetId: string }[] = []
+    for (const edge of payload.edges ?? []) {
+      const sourceId = idMap.get(edge.sourceId)
+      const targetId = idMap.get(edge.targetId)
+      if (sourceId && targetId) edgePairs.push({ sourceId, targetId })
+    }
+    if (edgePairs.length === 0) {
+      for (const link of links) {
+        edgePairs.push({ sourceId: link.answerNodeId, targetId: link.noteNodeId })
+      }
+      for (const node of nodes) {
+        if (node.parentId) {
+          edgePairs.push({ sourceId: node.parentId, targetId: node.id })
+        }
+      }
+    }
+    const edges: EdgeDTO[] = edgePairs.map((pair) => ({
+      id: uid('e'),
+      projectId: project.id,
+      sourceId: pair.sourceId,
+      targetId: pair.targetId,
+    }))
 
     db.projects.unshift(project)
     db.nodes.push(...nodes)
     db.links.push(...links)
+    db.edges.push(...edges)
     syncProjectMeta(db, project.id)
     saveDb(db)
     return { project: { ...project }, nodeId: root.id }
@@ -582,7 +620,12 @@ export const mockApi: ApiClient = {
     db.projects.unshift(project)
     db.nodes.push(root)
     saveDb(db)
-    const graph: GraphDTO = { project: { ...project }, nodes: [{ ...root }], links: [] }
+    const graph: GraphDTO = {
+      project: { ...project },
+      nodes: [{ ...root }],
+      links: [],
+      edges: [],
+    }
     return graph
   },
 
@@ -635,6 +678,9 @@ export const mockApi: ApiClient = {
       project: { ...project },
       nodes: db.nodes.filter((item) => item.projectId === projectId).map((node) => ({ ...node })),
       links: db.links
+        .filter((item) => item.projectId === projectId)
+        .map((item) => ({ ...item })),
+      edges: db.edges
         .filter((item) => item.projectId === projectId)
         .map((item) => ({ ...item })),
     }
@@ -702,6 +748,7 @@ export const mockApi: ApiClient = {
     if (patch.pinned !== undefined) node.pinned = patch.pinned
     if (patch.collapsed !== undefined) node.collapsed = patch.collapsed
     if (patch.branchAbove !== undefined) node.branchAbove = patch.branchAbove
+    if (patch.noteMarkdown !== undefined) node.noteMarkdown = patch.noteMarkdown
     if (patch.title !== undefined) {
       node.question = patch.title
       // 用户手动编辑标题后标记，重新提交提问时不再自动覆盖
@@ -715,6 +762,26 @@ export const mockApi: ApiClient = {
     // 正文与独立尺寸仅对笔记生效，与后端一致
     if (node.nodeType === 'note') {
       if (patch.content !== undefined) node.answer = patch.content
+      if (patch.noteKind !== undefined) {
+        const previousKind = node.noteKind
+        node.noteKind = patch.noteKind
+        // 空白附件卡片首次选择文件时按类型调整默认尺寸
+        if (
+          previousKind === 'blank' &&
+          patch.noteKind !== 'blank' &&
+          node.width === NOTE_DEFAULT_WIDTH &&
+          node.height === NOTE_DEFAULT_HEIGHT
+        ) {
+          node.height =
+            patch.noteKind === 'audio'
+              ? 140
+              : patch.noteKind === 'file'
+                ? 160
+                : patch.noteKind === 'text'
+                  ? NOTE_DEFAULT_HEIGHT
+                  : 260
+        }
+      }
       if (patch.width !== undefined) node.width = Math.max(MIN_CARD_WIDTH, patch.width)
       if (patch.height !== undefined) node.height = Math.max(MIN_CARD_HEIGHT, patch.height)
     }
@@ -723,27 +790,57 @@ export const mockApi: ApiClient = {
     return { ...node }
   },
 
-  async createNote(projectId, position) {
+  async createNote(projectId, input) {
     await delay(80)
     const db = getDb()
     const project = db.projects.find((item) => item.id === projectId)
     if (!project) throw new Error('画布不存在')
-    // 笔记不挂在对话树上（parentId 为空），因此不出连线、不参与自动整理
+    const kind = input.noteKind ?? 'text'
+    const metadatas =
+      kind === 'text' || kind === 'blank' ? [] : resolveAttachments(input.attachments ?? [])
+    if (kind !== 'text' && kind !== 'blank' && metadatas.length === 0) {
+      throw new Error('附件卡片必须包含一个附件')
+    }
     const note = makeNode({
       projectId,
       parentId: null,
       origin: 'user',
       status: 'done',
       nodeType: 'note',
+      noteKind: kind,
+      // 附件笔记默认用文件名做标题
+      question: kind === 'text' ? '' : (metadatas[0]?.name ?? ''),
+      answer: kind === 'text' ? (input.content ?? '') : '',
+      attachments: metadatas.slice(0, 1),
       width: NOTE_DEFAULT_WIDTH,
-      height: NOTE_DEFAULT_HEIGHT,
-      x: position.x,
-      y: position.y,
+      height: kind === 'audio' ? 140 : kind === 'file' ? 160 : kind === 'text' || kind === 'blank' ? NOTE_DEFAULT_HEIGHT : 260,
+      x: input.x,
+      y: input.y,
     })
     db.nodes.push(note)
     syncProjectMeta(db, projectId)
     saveDb(db)
     return { ...note }
+  },
+
+  async createStartCard(projectId, position) {
+    await delay(60)
+    const db = getDb()
+    const project = db.projects.find((item) => item.id === projectId)
+    if (!project) throw new Error('画布不存在')
+    const node = makeNode({
+      projectId,
+      parentId: null,
+      origin: 'user',
+      status: 'input',
+      nodeType: 'chat',
+      x: position.x,
+      y: position.y,
+    })
+    db.nodes.push(node)
+    syncProjectMeta(db, projectId)
+    saveDb(db)
+    return { ...node }
   },
 
   async listNoteLinks(projectId) {
@@ -775,6 +872,21 @@ export const mockApi: ApiClient = {
       noteNodeId: note.id,
     }
     db.links.push(link)
+    if (
+      !db.edges.some(
+        (edge) =>
+          edge.projectId === projectId &&
+          edge.sourceId === answer.id &&
+          edge.targetId === note.id,
+      )
+    ) {
+      db.edges.push({
+        id: uid('e'),
+        projectId,
+        sourceId: answer.id,
+        targetId: note.id,
+      })
+    }
     saveDb(db)
     return { ...link }
   },
@@ -782,6 +894,19 @@ export const mockApi: ApiClient = {
   async deleteNoteLink(projectId, linkId) {
     await delay(40)
     const db = getDb()
+    const link = db.links.find(
+      (item) => item.projectId === projectId && item.id === linkId,
+    )
+    if (link) {
+      db.edges = db.edges.filter(
+        (edge) =>
+          !(
+            edge.projectId === projectId &&
+            edge.sourceId === link.answerNodeId &&
+            edge.targetId === link.noteNodeId
+          ),
+      )
+    }
     db.links = db.links.filter(
       (item) => !(item.projectId === projectId && item.id === linkId),
     )
@@ -824,7 +949,87 @@ export const mockApi: ApiClient = {
     return next.map((item) => ({ ...item }))
   },
 
-  async restoreNodes(projectId, nodes) {
+  async listEdges(projectId) {
+    await delay(40)
+    return getDb()
+      .edges.filter((item) => item.projectId === projectId)
+      .map((item) => ({ ...item }))
+  },
+
+  async createEdge(projectId, input) {
+    await delay(50)
+    const db = getDb()
+    const nodes = new Map(
+      db.nodes.filter((item) => item.projectId === projectId).map((item) => [item.id, item]),
+    )
+    if (!nodes.has(input.sourceId) || !nodes.has(input.targetId)) {
+      throw new Error('连接端点不存在')
+    }
+    if (input.sourceId === input.targetId) throw new Error('卡片不能连接自身')
+    const existing = db.edges.find(
+      (item) =>
+        item.projectId === projectId &&
+        item.sourceId === input.sourceId &&
+        item.targetId === input.targetId,
+    )
+    if (existing) return { ...existing }
+    const edge: EdgeDTO = {
+      id: uid('e'),
+      projectId,
+      sourceId: input.sourceId,
+      targetId: input.targetId,
+    }
+    db.edges.push(edge)
+    saveDb(db)
+    return { ...edge }
+  },
+
+  async deleteEdge(projectId, edgeId) {
+    await delay(40)
+    const db = getDb()
+    db.edges = db.edges.filter(
+      (item) => !(item.projectId === projectId && item.id === edgeId),
+    )
+    saveDb(db)
+  },
+
+  async syncEdges(projectId, edges) {
+    await delay(60)
+    const db = getDb()
+    const nodeIds = new Set(
+      db.nodes.filter((item) => item.projectId === projectId).map((item) => item.id),
+    )
+    const next: EdgeDTO[] = []
+    const seen = new Set<string>()
+    for (const item of edges) {
+      if (!nodeIds.has(item.sourceId) || !nodeIds.has(item.targetId)) continue
+      if (item.sourceId === item.targetId) continue
+      const key = `${item.sourceId}->${item.targetId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const existing = db.edges.find(
+        (edge) =>
+          edge.projectId === projectId &&
+          edge.sourceId === item.sourceId &&
+          edge.targetId === item.targetId,
+      )
+      next.push(
+        existing
+          ? { ...existing }
+          : {
+              id: uid('e'),
+              projectId,
+              sourceId: item.sourceId,
+              targetId: item.targetId,
+            },
+      )
+    }
+    db.edges = [...db.edges.filter((item) => item.projectId !== projectId), ...next]
+    saveDb(db)
+    return next.map((item) => ({ ...item }))
+  },
+
+  async restoreNodes(projectId, nodes, edges) {
     await delay(80)
     const db = getDb()
     const project = db.projects.find((item) => item.id === projectId)
@@ -835,6 +1040,23 @@ export const mockApi: ApiClient = {
       if (existing.has(node.id)) continue
       existing.add(node.id)
       db.nodes.push({ ...node, projectId })
+    }
+    for (const edge of edges ?? []) {
+      if (
+        !db.edges.some(
+          (item) =>
+            item.projectId === projectId &&
+            item.sourceId === edge.sourceId &&
+            item.targetId === edge.targetId,
+        )
+      ) {
+        db.edges.push({
+          id: uid('e'),
+          projectId,
+          sourceId: edge.sourceId,
+          targetId: edge.targetId,
+        })
+      }
     }
     syncProjectMeta(db, projectId)
     saveDb(db)
@@ -852,9 +1074,7 @@ export const mockApi: ApiClient = {
     await delay(80)
     const db = getDb()
     const node = findNode(id)
-    // 元问题根卡片不可删，笔记没有父节点但允许删除（与后端一致）
-    if (node.parentId === null && node.nodeType !== 'note') throw new Error('根节点不可删除')
-    // 收集子树后一次性删除
+    // Mock 近似后端：删除节点与子树，并清理相关连接
     const ids = new Set<string>([node.id])
     let changed = true
     while (changed) {
@@ -867,12 +1087,15 @@ export const mockApi: ApiClient = {
       }
     }
     db.nodes = db.nodes.filter((item) => !ids.has(item.id))
-    // 节点删除后级联清理引用了这些节点的连接
     db.links = db.links.filter(
       (item) => !ids.has(item.answerNodeId) && !ids.has(item.noteNodeId),
     )
+    db.edges = db.edges.filter(
+      (item) => !ids.has(item.sourceId) && !ids.has(item.targetId),
+    )
     syncProjectMeta(db, node.projectId)
     saveDb(db)
+    return { deletedIds: [...ids] }
   },
 
   async setNodeQuestion(id, question, attachments) {

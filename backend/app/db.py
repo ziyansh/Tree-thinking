@@ -35,6 +35,7 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_new_columns()
+    _backfill_node_edges()
 
 
 # 后加的列定义：仅用于旧库补列，新库由模型直接建出
@@ -63,6 +64,10 @@ _EXTRA_COLUMNS = {
         # 卡片折叠与分支置顶整理（旧库补列）
         "collapsed": "BOOLEAN NOT NULL DEFAULT 0",
         "branch_above": "BOOLEAN NOT NULL DEFAULT 0",
+        # 文字附件卡片是否按 Markdown 渲染
+        "note_markdown": "BOOLEAN NOT NULL DEFAULT 0",
+        # 笔记子类型：text / image / video / audio / file
+        "note_kind": "VARCHAR(16) NOT NULL DEFAULT 'text'",
     },
     "app_settings": {
         # 服务商与 OpenAI 独立配置（旧库补列）
@@ -116,6 +121,8 @@ _EXTRA_COLUMNS = {
         "canvas_style": "VARCHAR(16)",
         # 模型搜索上限（旧库补列）
         "search_limit": "INTEGER",
+        # 粘贴时是否立即调用外部 Files API 解析附件（默认关闭）
+        "auto_parse_attachments": "BOOLEAN",
     },
     "user_settings": {
         # 火山方舟独立配置（旧库补列）
@@ -131,6 +138,8 @@ _EXTRA_COLUMNS = {
         "note_link_width": "FLOAT",
         "note_link_color": "VARCHAR(16)",
         "note_link_release_action": "VARCHAR(16)",
+        # 粘贴时是否立即调用外部 Files API 解析附件（默认关闭）
+        "auto_parse_attachments": "BOOLEAN",
     },
 }
 
@@ -160,3 +169,30 @@ def _ensure_new_columns() -> None:
                                 "WHERE parent_id IS NULL AND pinned = 0"
                             )
                         )
+
+
+def _backfill_node_edges() -> None:
+    """把旧 parent_id 与 NoteLink 幂等迁移成 NodeEdge。
+
+    NodeEdge 是连接与上下文遍历的权威来源；parent_id 保留为主父节点缓存。
+    使用 INSERT OR IGNORE，重复启动不会产生重复边。
+    """
+    with engine.begin() as conn:
+        # 旧单亲树：parent_id -> 当前节点
+        conn.execute(
+            text(
+                "INSERT OR IGNORE INTO node_edges "
+                "(id, project_id, source_id, target_id, created_at) "
+                "SELECT lower(hex(randomblob(16))), project_id, parent_id, id, CURRENT_TIMESTAMP "
+                "FROM nodes WHERE parent_id IS NOT NULL"
+            )
+        )
+        # 旧笔记连接：回答卡片 -> 笔记卡片
+        conn.execute(
+            text(
+                "INSERT OR IGNORE INTO node_edges "
+                "(id, project_id, source_id, target_id, created_at) "
+                "SELECT lower(hex(randomblob(16))), project_id, answer_node_id, note_node_id, CURRENT_TIMESTAMP "
+                "FROM note_links"
+            )
+        )

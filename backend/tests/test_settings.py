@@ -160,8 +160,8 @@ def test_settings_validation(client):
 
 
 def test_settings_note_link_color(client):
-    """笔记连线颜色默认 #3a3f4a；保存后生效并统一小写，非法格式返回 422。"""
-    assert client.get("/api/settings").json()["noteLinkColor"] == "#3a3f4a"
+    """笔记连线颜色默认 #454549；保存后生效并统一小写，非法格式返回 422。"""
+    assert client.get("/api/settings").json()["noteLinkColor"] == "#454549"
 
     saved = client.put("/api/settings", json={"noteLinkColor": "#FF0000"})
     assert saved.status_code == 200

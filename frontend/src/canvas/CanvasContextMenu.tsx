@@ -1,12 +1,18 @@
-import { Check, ChevronDown, ChevronUp, LayoutGrid } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Check, ChevronDown, ChevronRight, ChevronUp, LayoutGrid, Plus, Upload } from 'lucide-react'
 import { useEscapeHandler } from '../lib/escapeStack'
 
-/** 聊天卡片专属操作；在画布空白处或其它节点上右键时为空 */
+/** 聊天卡片专属操作；附件卡片提供折叠、重新上传与 Markdown 开关 */
 interface CardMenuActions {
   collapsed: boolean
   branchAbove: boolean
-  /** 根卡片没有父分支，不显示「整理分支到上方」 */
+  /** 只有聊天卡片且存在父分支时显示「整理分支到上方」 */
   showBranchAbove: boolean
+  /** 非文字附件卡片：重新选择文件 */
+  onReupload?: () => void
+  /** 文字附件卡片：是否按 Markdown 渲染 */
+  markdown?: boolean
+  onToggleMarkdown?: () => void
   onToggleCollapsed: () => void
   onToggleBranchAbove: () => void
 }
@@ -17,24 +23,55 @@ interface CanvasContextMenuProps {
   y: number
   card?: CardMenuActions
   onAutoLayout: () => void
+  /** 在菜单坐标新建对话卡片 */
+  onCreateChatCard?: () => void
+  /** 在菜单坐标新建文字附件卡片（界面称「笔记卡片」） */
+  onCreateTextCard?: () => void
+  /** 在菜单坐标新建空白附件卡片 */
+  onCreateAttachmentCard?: () => void
+  /** 双击空白画布：直接展开「新建」二级菜单 */
+  initialNewMenu?: boolean
   onClose: () => void
 }
 
-/** 画布右键菜单：毛玻璃浮层，所有位置都提供「自动整理」 */
+/** 画布右键菜单：毛玻璃浮层，「新建」展开二级菜单选择卡片类型 */
 export function CanvasContextMenu({
   x,
   y,
   card,
   onAutoLayout,
+  onCreateChatCard,
+  onCreateTextCard,
+  onCreateAttachmentCard,
+  initialNewMenu = false,
   onClose,
 }: CanvasContextMenuProps) {
   useEscapeHandler(true, onClose)
+  const [newMenuOpen, setNewMenuOpen] = useState(initialNewMenu)
+
+  // 与 Windows / 浏览器右键菜单一致：失焦、缩放、滚动时自动关闭
+  useEffect(() => {
+    const close = () => onClose()
+    window.addEventListener('blur', close)
+    window.addEventListener('resize', close)
+    window.addEventListener('wheel', close, { passive: true })
+    document.addEventListener('visibilitychange', close)
+    return () => {
+      window.removeEventListener('blur', close)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('wheel', close)
+      document.removeEventListener('visibilitychange', close)
+    }
+  }, [onClose])
 
   // 贴边时向内收，避免菜单被视口裁掉
   const width = 208
-  const height = card ? 136 : 56
+  const height = card ? 190 : 112
   const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
   const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
+  // 右侧空间不足时，二级菜单向左展开；下方空间不足时向上对齐
+  const submenuLeft = left + width + width > window.innerWidth
+  const submenuUp = top + 130 > window.innerHeight
 
   return (
     <>
@@ -58,12 +95,15 @@ export function CanvasContextMenu({
         onPointerDown={(event) => event.stopPropagation()}
         onContextMenu={(event) => event.preventDefault()}
       >
-        {card && (
+        {card ? (
           <>
             <button
               type="button"
               role="menuitem"
-              onClick={card.onToggleCollapsed}
+              onClick={() => {
+                card.onToggleCollapsed()
+                onClose()
+              }}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-body transition-colors duration-150 hover:bg-ghost-border hover:text-ink"
             >
               {card.collapsed ? (
@@ -73,12 +113,57 @@ export function CanvasContextMenu({
               )}
               <span className="flex-1">{card.collapsed ? '展开卡片' : '折叠卡片'}</span>
             </button>
+            {card.onReupload && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  card.onReupload?.()
+                  onClose()
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-body transition-colors duration-150 hover:bg-ghost-border hover:text-ink"
+              >
+                <Upload size={14} className="shrink-0 text-muted" />
+                <span className="flex-1">重新上传</span>
+              </button>
+            )}
+            {card.onToggleMarkdown && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={card.markdown}
+                onClick={() => {
+                  card.onToggleMarkdown?.()
+                  onClose()
+                }}
+                className={[
+                  'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors duration-150',
+                  card.markdown
+                    ? 'bg-accent-dim text-accent'
+                    : 'text-body hover:bg-ghost-border hover:text-ink',
+                ].join(' ')}
+              >
+                <span
+                  aria-hidden="true"
+                  className={[
+                    'flex h-4 w-4 shrink-0 items-center justify-center rounded border',
+                    card.markdown ? 'border-accent bg-accent-dim text-accent' : 'border-strong',
+                  ].join(' ')}
+                >
+                  {card.markdown && <Check size={11} />}
+                </span>
+                <span className="flex-1">使用MarkDown格式</span>
+              </button>
+            )}
             {card.showBranchAbove && (
               <button
                 type="button"
                 role="menuitemcheckbox"
                 aria-checked={card.branchAbove}
-                onClick={card.onToggleBranchAbove}
+                onClick={() => {
+                  card.onToggleBranchAbove()
+                  onClose()
+                }}
                 className={[
                   'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors duration-150',
                   card.branchAbove
@@ -100,11 +185,83 @@ export function CanvasContextMenu({
             )}
             <div className="my-1 h-px bg-subtle" />
           </>
+        ) : (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={newMenuOpen}
+              onClick={() => setNewMenuOpen((open) => !open)}
+              onMouseEnter={() => setNewMenuOpen(true)}
+              className={[
+                'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors duration-150',
+                newMenuOpen
+                  ? 'bg-accent-dim text-accent'
+                  : 'text-body hover:bg-ghost-border hover:text-ink',
+              ].join(' ')}
+            >
+              <Plus size={14} className="shrink-0" />
+              <span className="flex-1">新建</span>
+              <ChevronRight size={13} className="shrink-0 text-muted" />
+            </button>
+            {newMenuOpen && (
+              <div
+                role="menu"
+                aria-label="新建卡片"
+                className={[
+                  'glass-surface absolute w-44 rounded-xl border border-subtle p-1 shadow-2xl',
+                  submenuUp ? 'bottom-0' : 'top-0',
+                  submenuLeft ? 'right-full mr-1' : 'left-full ml-1',
+                ].join(' ')}
+                onMouseLeave={() => setNewMenuOpen(false)}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCreateChatCard?.()
+                    onClose()
+                  }}
+                  className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-[13px] text-body transition-colors duration-150 hover:bg-ghost-border hover:text-ink"
+                >
+                  对话卡片
+                </button>
+                <div className="my-1 h-px bg-subtle" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCreateTextCard?.()
+                    onClose()
+                  }}
+                  className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-[13px] text-body transition-colors duration-150 hover:bg-ghost-border hover:text-ink"
+                >
+                  笔记卡片
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCreateAttachmentCard?.()
+                    onClose()
+                  }}
+                  className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-[13px] text-body transition-colors duration-150 hover:bg-ghost-border hover:text-ink"
+                >
+                  附件卡片
+                </button>
+              </div>
+            )}
+          </>
         )}
         <button
           type="button"
           role="menuitem"
-          onClick={onAutoLayout}
+          onMouseEnter={() => setNewMenuOpen(false)}
+          onClick={() => {
+            onAutoLayout()
+            onClose()
+          }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-body transition-colors duration-150 hover:bg-ghost-border hover:text-ink"
         >
           <LayoutGrid size={14} className="shrink-0 text-muted" />

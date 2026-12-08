@@ -2,12 +2,14 @@
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app import config
 from app.db import get_db
 from app.models import User
+from app.schemas import AttachmentLinkCreate
 from app.services import attachments
 from app.services import settings as runtime_settings
 from app.services.auth import require_user
@@ -15,19 +17,40 @@ from app.services.auth import require_user
 router = APIRouter(prefix="/api/attachments", tags=["attachments"])
 
 
+@router.post("/link")
+async def link_attachment(
+    payload: AttachmentLinkCreate,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(require_user),
+) -> dict:
+    """桌面端：登记本地文件为链接附件，不复制文件本体。"""
+    if not config.ALLOW_LOCAL_FILE_LINKS:
+        raise HTTPException(status_code=403, detail="当前模式不允许链接本地文件")
+    runtime = runtime_settings.effective(db, user)
+    return await attachments.save_link(
+        payload.path,
+        payload.name,
+        payload.mime,
+        user,
+        runtime,
+        parse=payload.parse,
+    )
+
+
 @router.post("")
 async def upload_attachment(
     file: UploadFile = File(...),
+    parse: bool = Form(True),
     db: Session = Depends(get_db),
     user: User | None = Depends(require_user),
 ) -> dict:
     """上传单个附件，返回元数据与访问地址。
 
-    PDF 会解析页数；ark 服务商上传图片 / 视频 / 音频 / PDF 到 Files API，
-    DeepSeek 则对文档走 OCR 解析；任何解析失败都只记日志，不影响附件保存。
+    parse=True 时立即调用外部 Files API / OCR（现有行为）；
+    parse=False 时只保存本地文件，提交提问时再解析。
     """
     runtime = runtime_settings.effective(db, user)
-    return await attachments.save_upload(file, user, runtime)
+    return await attachments.save_upload(file, user, runtime, parse=parse)
 
 
 @router.get("/{attachment_id}")

@@ -1,7 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { Handle, Position } from '@xyflow/react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -38,14 +37,10 @@ import { PromptDrawer } from './PromptDrawer'
 import { UrlChips } from './UrlChips'
 import { splitUrls } from '../lib/urlChips'
 import { useUrlChips } from '../lib/useUrlChips'
-import {
-  ANSWER_LINK_DOT,
-  startNoteLinkDrag,
-  useNoteLinkDragSignal,
-} from './noteLink'
+import { ConnectionDots } from './ConnectionDots'
 
 /** Markdown 正文样式：颜色只取自主题令牌，避免卡片被长回答撑高 */
-const MARKDOWN_CLASS = [
+export const MARKDOWN_CLASS = [
   // 文字容器按内容收缩，只有文字本身优先选中；周围留白仍可拖动卡片
   'nodrag selectable-text inline-block max-w-full align-top text-left text-body leading-[1.65] break-words',
   '[&_p]:my-2 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0',
@@ -221,12 +216,6 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
   const spacePressed = useSpacePressed()
   // 卡片内可滚动区域（思考过程）保持原生滚动；按住空格时滚轮交给画布缩放
   const wheelScrollClass = spacePressed ? '' : 'nowheel'
-  // 连线拖拽状态：从笔记端出发时回答端连接点可连接
-  const linkDrag = useNoteLinkDragSignal()
-  const linkConnectable = linkDrag.active && linkDrag.sourceKind === 'note'
-  const linkSnapped = linkConnectable && linkDrag.snappedNodeId === node.id
-  // 起点连接点：拖拽期间保持实心强调色，明确连线从哪里出发
-  const linkSource = linkDrag.active && linkDrag.sourceNodeId === node.id
   // 回答正文是主要阅读区：始终保留原生滚动（按住空格时仍交给画布缩放）
   const answerScrollClass = spacePressed ? '' : 'nowheel'
   const modifiedTime = formatModifiedTime(node.updatedAt, timeFormat)
@@ -370,8 +359,6 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
   const isInput = node.status === 'input'
   // 暂停态：有输出时停止生成，正文与思考区域模糊并显示继续/重输入口
   const isPaused = node.status === 'paused'
-  // 元问题卡片固定尺寸，不提供缩放手柄；笔记节点也有 parentId=null，不能当作元卡片
-  const isRoot = node.parentId === null && node.nodeType === 'chat'
 
   const handleCopy = async () => {
     // 复制「用户原始提问 + 模型回答」，标题改名不影响复制内容
@@ -596,44 +583,25 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
           boxShadow,
         }}
       >
-        <Handle id="target-left" type="target" position={Position.Left} isConnectable={false} style={{ opacity: 0 }} />
-        <Handle id="target-top" type="target" position={Position.Top} isConnectable={false} style={{ opacity: 0 }} />
-        <Handle id="target-bottom" type="target" position={Position.Bottom} isConnectable={false} style={{ opacity: 0 }} />
-        <Handle id="source-right" type="source" position={Position.Right} isConnectable={false} style={{ opacity: 0 }} />
-        <Handle id="source-top" type="source" position={Position.Top} isConnectable={false} style={{ opacity: 0 }} />
-        <Handle id="source-bottom" type="source" position={Position.Bottom} isConnectable={false} style={{ opacity: 0 }} />
-        {/* 折叠后保留笔记连接锚点，已有笔记连线仍能定位；折叠态不允许从这里开始拖线 */}
-        <Handle
-          id="note-link-out"
-          type="source"
-          position={Position.Right}
-          isConnectable={false}
-          style={{
-            right: ANSWER_LINK_DOT.right,
-            bottom: ANSWER_LINK_DOT.bottom,
-            top: 'auto',
-            left: 'auto',
-            transform: 'none',
-            opacity: 0,
-            pointerEvents: 'none',
-          }}
-        />
-        <h3
-          data-search-field="title"
-          title={node.question || undefined}
-          className="line-clamp-1 min-w-0 break-words font-semibold leading-snug text-accent"
-          style={{ fontSize: 'calc(var(--card-font-size) + 2px)' }}
-        >
-          {node.question ? (
-            flash ? (
-              <span key={flash.nonce}>{highlightText(node.question, flash.term, 'search-flash')}</span>
+        <ConnectionDots nodeId={node.id} />
+        <div className="flex min-w-0 items-start gap-1 px-[calc(18px*var(--card-font-scale))]">
+          <h3
+            data-search-field="title"
+            title={node.question || undefined}
+            className="line-clamp-2 min-w-0 break-words font-semibold leading-snug text-accent"
+            style={{ fontSize: 'calc(var(--card-font-size) + 2px)' }}
+          >
+            {node.question ? (
+              flash ? (
+                <span key={flash.nonce}>{highlightText(node.question, flash.term, 'search-flash')}</span>
+              ) : (
+                node.question
+              )
             ) : (
-              node.question
-            )
-          ) : (
-            <span className="text-muted">请输入你的元问题</span>
-          )}
-        </h3>
+              <span className="text-muted">请输入你的元问题</span>
+            )}
+          </h3>
+        </div>
       </div>
     )
   }
@@ -667,38 +635,9 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
         </span>
       )}
 
-      {/* 透明连线锚点：左/右用于主链与母线，上/下用于直接分支；关闭连接能力避免遮挡点击与缩放 */}
-      <Handle id="target-left" type="target" position={Position.Left} isConnectable={false} style={{ opacity: 0 }} />
-      <Handle id="target-top" type="target" position={Position.Top} isConnectable={false} style={{ opacity: 0 }} />
-      <Handle id="target-bottom" type="target" position={Position.Bottom} isConnectable={false} style={{ opacity: 0 }} />
-      <Handle id="source-right" type="source" position={Position.Right} isConnectable={false} style={{ opacity: 0 }} />
-      <Handle id="source-top" type="source" position={Position.Top} isConnectable={false} style={{ opacity: 0 }} />
-      <Handle id="source-bottom" type="source" position={Position.Bottom} isConnectable={false} style={{ opacity: 0 }} />
+      <ConnectionDots nodeId={node.id} />
 
-      {/* 笔记连接点：与底部工具栏「重新提问 / 新建分支」同一行，靠近右边框 */}
-      <Handle
-        id="note-link-out"
-        type="source"
-        position={Position.Right}
-        isConnectable={false}
-        title="拖动连接到笔记"
-        aria-label="拖动连接到笔记"
-        onPointerDown={(event) => startNoteLinkDrag(event, node.id, 'answer')}
-        onClick={(event) => event.stopPropagation()}
-        className={[
-          'note-link-handle nodrag nopan',
-          linkSource ? 'is-source' : '',
-          linkConnectable ? 'is-connectable' : '',
-          linkSnapped ? 'is-snapped' : '',
-        ].join(' ')}
-        style={{
-          right: ANSWER_LINK_DOT.right,
-          bottom: ANSWER_LINK_DOT.bottom,
-          top: 'auto',
-          left: 'auto',
-          transform: 'none',
-        }}
-      />
+      {/* 提问抽屉：浮在卡片上方，展示并可重新提交用户原始提问 */}
 
       {/* 提问抽屉：浮在卡片上方，展示并可重新提交用户原始提问 */}
       {promptOpen && (
@@ -708,7 +647,7 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
       {/* 附件条固定在标题行之前 */}
       <AttachmentBar node={node} />
 
-      <div className="card-drag-handle flex shrink-0 items-start gap-2">
+      <div className="card-drag-handle flex shrink-0 items-start gap-1 pl-[calc(6px*var(--card-font-scale))] pr-[calc(6px*var(--card-font-scale))]">
         {editingTitle ? (
           <input
             autoFocus
@@ -776,16 +715,14 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
           >
             <RefreshCw size={14} className="card-scale-icon" />
           </IconButton>
-          {!isRoot && (
-            <IconButton
-              title="删除卡片及分支"
-              danger
-              disabled={isStreaming}
-              onClick={() => void removeNode(node.id)}
-            >
-              <Trash2 size={14} className="card-scale-icon" />
-            </IconButton>
-          )}
+          <IconButton
+            title="删除卡片及分支"
+            danger
+            disabled={isStreaming}
+            onClick={() => void removeNode(node.id)}
+          >
+            <Trash2 size={14} className="card-scale-icon" />
+          </IconButton>
           {/* 固定按钮放在最右侧：固定后卡片不可直接拖动，元卡片默认固定 */}
           <IconButton
             title={node.pinned ? '取消固定' : '固定卡片'}

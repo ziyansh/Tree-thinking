@@ -1,5 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from 'react'
 import { createPortal } from 'react-dom'
 import type { NodeProps } from '@xyflow/react'
 import { Download, FileText, Pin, Trash2, Upload, X } from 'lucide-react'
@@ -23,11 +27,16 @@ import { formatModifiedTime } from '../lib/time'
 import { useSpacePressed } from '../lib/spaceKey'
 import { useEscapeHandler } from '../lib/escapeStack'
 import { highlightText } from '../lib/highlight'
+import { readPlainTextFile } from '../lib/plainText'
 import { remarkSearchFlash } from '../lib/markdownHighlight'
 import { collapsedCardHeight } from '../lib/cardLayout'
 import { ConnectionDots } from './ConnectionDots'
 import { api } from '../api/client'
-import { openAttachment } from './AttachmentComposer'
+import {
+  ArkCapabilityWarning,
+  PdfPageWarning,
+  openAttachment,
+} from './AttachmentComposer'
 
 /** 右键「重新上传」事件：Canvas 分发节点 id，对应附件卡片点击隐藏的文件输入框 */
 export const NOTE_REUPLOAD_EVENT = 'tt:note-reupload'
@@ -55,6 +64,7 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
   const togglePin = useGraphStore((state) => state.togglePin)
   const removeNode = useGraphStore((state) => state.deleteNode)
   const updateNoteAttachment = useGraphStore((state) => state.updateNoteAttachment)
+  const updateNoteTextCard = useGraphStore((state) => state.updateNoteTextCard)
   // 选中态与聊天卡片共用同一份多选集合
   const isSelected = useGraphStore((state) => state.selectedNodeIds.includes(node.id))
   // 修改时间跟随设置中的时间制式，设置变更后立即重新格式化
@@ -64,12 +74,19 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
   const doubleClickMs = useGraphStore((state) => state.preferences.doubleClickMs)
   const dragDriftDistance = useGraphStore((state) => state.preferences.dragDriftDistance)
   const spacePressed = useSpacePressed()
-  // 串联判断：同时存在入边与出边的笔记会被提示「内容不进入上下文」
-  const isLinkedInContext = useGraphStore(
-    (state) =>
-      state.edges.some((edge) => edge.targetId === node.id) &&
-      state.edges.some((edge) => edge.sourceId === node.id),
+  // 火山方舟能力提示：当前模型与账号可见模型列表
+  const arkModel = useGraphStore((state) => state.arkModel)
+  const arkModels = useGraphStore((state) => state.arkModels)
+  // 串联判断：同时存在入边与出边时提示上下文状态
+  const hasIncomingEdge = useGraphStore((state) =>
+    state.edges.some((edge) => edge.targetId === node.id),
   )
+  const hasOutgoingEdge = useGraphStore((state) =>
+    state.edges.some((edge) => edge.sourceId === node.id),
+  )
+  const isLinkedInContext = hasIncomingEdge && hasOutgoingEdge
+  // 勾选进入上下文且存在出边：下游对话回答时这张卡片的内容会进入上下文
+  const entersContext = node.noteInContext && hasOutgoingEdge
   // 连线拖拽状态：所有卡片连接点互通，由 ConnectionDots 统一处理
   const modifiedTime = formatModifiedTime(node.updatedAt, timeFormat)
   /** 新建 1.2 秒内的笔记播放一次入场动画 */
@@ -221,6 +238,16 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
     }
     setUploading(true)
     try {
+      // 纯文本文件直接读取内容展示为文字卡片，.md 自动开启 Markdown 渲染
+      const text = await readPlainTextFile(file)
+      if (text) {
+        await updateNoteTextCard(node.id, {
+          title: node.question || file.name,
+          content: text.content,
+          markdown: text.markdown,
+        })
+        return
+      }
       const attachment = await api.uploadAttachment(file, { parse: false })
       await updateNoteAttachment(node.id, attachment)
     } catch (err) {
@@ -402,8 +429,7 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
   const borderClass = isSelected ? 'border-accent' : 'border-subtle hover:border-accent'
 
   /** 隐藏文件输入框：空白卡片「选择文件」与右键「重新上传」共用 */
-  const fileInput = (
-    <input
+  const fileInput = (    <input
       ref={fileInputRef}
       type="file"
       className="nodrag hidden"
@@ -414,6 +440,56 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
       }}
     />
   )
+
+  /** 图片单击预览会被双击「换图」打断：延迟到双击间隔后再打开预览 */
+  const imageClickTimerRef = useRef<number | null>(null)
+  const lastImageClickRef = useRef(0)
+
+  useEffect(
+    () => () => {
+      if (imageClickTimerRef.current !== null) window.clearTimeout(imageClickTimerRef.current)
+    },
+    [],
+  )
+
+  /** 图片卡片：单击延迟预览，双击打开文件选择替换图片；Ctrl / Cmd 点击交给画布多选 */
+  const handleImageClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (event.ctrlKey || event.metaKey) {
+      // 取消可能已排队的单击预览，让浏览器把点击交给画布完成多选
+      lastImageClickRef.current = 0
+      if (imageClickTimerRef.current !== null) {
+        window.clearTimeout(imageClickTimerRef.current)
+        imageClickTimerRef.current = null
+      }
+      return
+    }
+    const now = performance.now()
+    if (lastImageClickRef.current && now - lastImageClickRef.current <= doubleClickMs) {
+      lastImageClickRef.current = 0
+      if (imageClickTimerRef.current !== null) {
+        window.clearTimeout(imageClickTimerRef.current)
+        imageClickTimerRef.current = null
+      }
+      fileInputRef.current?.click()
+      return
+    }
+    lastImageClickRef.current = now
+    if (imageClickTimerRef.current !== null) window.clearTimeout(imageClickTimerRef.current)
+    imageClickTimerRef.current = window.setTimeout(() => {
+      imageClickTimerRef.current = null
+      lastImageClickRef.current = 0
+      setPreviewOpen(true)
+    }, doubleClickMs)
+  }
+
+  /** 非文字附件卡片：双击内容区重新选择文件（按钮、链接等交互控件保持原行为） */
+  const handleMediaDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target
+    if (target instanceof Element && target.closest('a, button, input, textarea')) return
+    event.preventDefault()
+    event.stopPropagation()
+    fileInputRef.current?.click()
+  }
 
   // 折叠态：只保留标题行（最多两行），不渲染正文与媒体
   if (node.collapsed) {
@@ -532,11 +608,21 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
         </div>
       </div>
 
-      {/* 串联提示：笔记本身不进入上下文，只用于阅读与整理 */}
-      {isLinkedInContext && (
+      {/* 串联提示：进入上下文时明确告知，并按提问附件的规则给出 PDF / 模型能力警告 */}
+      {(entersContext || isLinkedInContext) && (
         <p className="mt-1 shrink-0 pl-[26px] text-[10px] leading-snug text-muted">
-          附件内容不进入上下文
+          {entersContext ? '卡片内容已经进入上下文' : '附件内容不进入上下文'}
         </p>
+      )}
+      {entersContext && node.attachments.length > 0 && (
+        <div className="mt-1 flex shrink-0 flex-wrap items-center gap-1.5 pl-[26px]">
+          <PdfPageWarning items={node.attachments} />
+          <ArkCapabilityWarning
+            items={node.attachments}
+            model={arkModel}
+            models={arkModels}
+          />
+        </div>
       )}
 
       {isText ? (
@@ -587,8 +673,11 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
           </div>
         )
       ) : (
-        // 附件卡片：无边框媒体区域，卡片内自适应宽高比
-        <div className="mt-2 flex min-h-0 flex-1 flex-col">
+        // 附件卡片：无边框媒体区域，卡片内自适应宽高比；双击内容区可重新选择文件
+        <div
+          className="mt-2 flex min-h-0 flex-1 flex-col"
+          onDoubleClick={handleMediaDoubleClick}
+        >
           {isBlank ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-subtle px-3 text-center">
               <p className="card-scale-11 text-muted">
@@ -611,8 +700,8 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
           ) : node.noteKind === 'image' ? (
             <button
               type="button"
-              title="查看大图"
-              onClick={() => setPreviewOpen(true)}
+              title="单击查看大图，双击更换图片"
+              onClick={handleImageClick}
               className="nodrag nopan flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg outline-none"
             >
               <img
@@ -627,6 +716,8 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
               src={attachment.url}
               controls
               preload="metadata"
+              // 阻止双击视频时浏览器原生全屏，让双击改为重新选择文件
+              onDoubleClick={(event) => event.preventDefault()}
               className={`nodrag nopan min-h-0 w-full flex-1 rounded-lg bg-black/40 object-contain ${spacePressed ? '' : 'nowheel'}`}
             />
           ) : node.noteKind === 'audio' ? (

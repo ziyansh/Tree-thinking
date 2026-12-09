@@ -197,6 +197,8 @@ def patch_node(
             node.answer = payload.content
         if payload.note_markdown is not None:
             node.note_markdown = payload.note_markdown
+        if payload.note_in_context is not None:
+            node.note_in_context = payload.note_in_context
         if payload.note_kind is not None:
             allowed_kinds = {"blank", "text", "image", "video", "audio", "file"}
             if payload.note_kind not in allowed_kinds:
@@ -441,7 +443,8 @@ async def continue_answer(
     db.refresh(node)
 
     runtime = runtime_settings.effective(db, user)
-    # 上下文快照：全部 chat 祖先按 DAG 拓扑序；附件按节点与当前服务商注入
+    # 上下文快照：全部 chat 祖先与勾选进入上下文的附件，按 DAG 拓扑序
+    # 附件按节点与当前服务商注入（文本追加，其余转内容块）
     ancestors = get_ancestor_chain(db, node)
     await attachments.ensure_parsed_for_nodes(db, [*ancestors, node], runtime)
     messages = build_messages_from_ancestors(
@@ -542,8 +545,8 @@ async def answer_node(
     db.commit()
     db.refresh(node)
 
-    # 上下文快照：全部 chat 祖先按 DAG 拓扑序；之后生成器内不再使用请求级会话
-    # 附件在构建 messages 时按节点与当前服务商注入（文本追加，其余转内容块）
+    # 上下文快照：全部 chat 祖先与勾选进入上下文的附件，按 DAG 拓扑序；
+    # 之后生成器内不再使用请求级会话，附件在构建 messages 时按服务商注入
     ancestors = get_ancestor_chain(db, node)
     await attachments.ensure_parsed_for_nodes(db, [*ancestors, node], runtime)
     messages = build_messages_from_ancestors(

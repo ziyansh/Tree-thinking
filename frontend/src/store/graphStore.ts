@@ -82,6 +82,7 @@ export type Preferences = Pick<
   | 'edgeWidth'
   | 'edgeColor'
   | 'noteLinkStyle'
+  | 'noteLinkReleaseAction'
   | 'themeMode'
   | 'timeFormat'
   | 'provider'
@@ -113,6 +114,7 @@ const DEFAULT_PREFERENCES: Preferences = {
   edgeWidth: 1.5,
   edgeColor: '#454549',
   noteLinkStyle: 'orthogonal',
+  noteLinkReleaseAction: 'none',
   themeMode: 'system',
   timeFormat: '24h',
   provider: 'deepseek',
@@ -145,6 +147,7 @@ function pickPreferences(settings: SettingsDTO): Preferences {
     edgeWidth: settings.edgeWidth,
     edgeColor: settings.edgeColor,
     noteLinkStyle: settings.noteLinkStyle ?? 'orthogonal',
+    noteLinkReleaseAction: settings.noteLinkReleaseAction ?? 'none',
     themeMode: settings.themeMode,
     timeFormat: settings.timeFormat,
     provider: settings.provider,
@@ -178,6 +181,7 @@ function mergePreferences(base: Preferences, patch: SettingsPatch): Preferences 
     edgeWidth: patch.edgeWidth ?? base.edgeWidth,
     edgeColor: patch.edgeColor ?? base.edgeColor,
     noteLinkStyle: patch.noteLinkStyle ?? base.noteLinkStyle,
+    noteLinkReleaseAction: patch.noteLinkReleaseAction ?? base.noteLinkReleaseAction,
     themeMode: patch.themeMode ?? base.themeMode,
     timeFormat: patch.timeFormat ?? base.timeFormat,
     provider: patch.provider ?? base.provider,
@@ -228,6 +232,7 @@ type NodePatchBody = {
   collapsed?: boolean
   branchAbove?: boolean
   noteMarkdown?: boolean
+  noteInContext?: boolean
   title?: string
   prompt?: string
   content?: string
@@ -270,6 +275,7 @@ function buildUndoPatch(node: NodeDTO, snapshot: NodeDTO): NodePatchBody | null 
     if (node.width !== snapshot.width && snapshot.width !== null) patch.width = snapshot.width
     if (node.height !== snapshot.height && snapshot.height !== null) patch.height = snapshot.height
     if (node.noteMarkdown !== snapshot.noteMarkdown) patch.noteMarkdown = snapshot.noteMarkdown
+    if (node.noteInContext !== snapshot.noteInContext) patch.noteInContext = snapshot.noteInContext
   }
   if (JSON.stringify(node.suggestions) !== JSON.stringify(snapshot.suggestions)) {
     patch.suggestions = snapshot.suggestions
@@ -408,6 +414,8 @@ interface GraphState {
   toggleBranchAbove: (nodeId: string) => Promise<void>
   /** 乐观切换文字附件卡片的 Markdown 渲染，失败回滚 */
   toggleNoteMarkdown: (nodeId: string) => Promise<void>
+  /** 乐观切换附件卡片是否进入上下文，失败回滚 */
+  toggleNoteInContext: (nodeId: string) => Promise<void>
   /** 批量删除选中的卡片（含未选中分支时二次确认） */
   deleteSelected: () => Promise<void>
   /** 提交问题：待输入节点写入问题，已有问答的节点新建子卡片；返回要生成回答的节点 id */
@@ -460,7 +468,15 @@ interface GraphState {
   createNoteFromPaste: (
     x: number,
     y: number,
-    input: { noteKind: NoteKind; content?: string; attachmentId?: string },
+    input: {
+      noteKind: NoteKind
+      content?: string
+      attachmentId?: string
+      /** 文本卡片标题（导入纯文本文件时默认使用文件名） */
+      title?: string
+      /** 文本卡片是否按 Markdown 渲染 */
+      markdown?: boolean
+    },
   ) => Promise<void>
   /** 更新笔记标题（乐观更新，失败回滚） */
   updateNoteTitle: (nodeId: string, title: string) => Promise<void>
@@ -468,6 +484,11 @@ interface GraphState {
   updateNoteContent: (nodeId: string, content: string) => Promise<void>
   /** 空白附件卡片选择文件后写入附件并切换为对应子类型 */
   updateNoteAttachment: (nodeId: string, attachment: AttachmentDTO) => Promise<void>
+  /** 纯文本文件导入：把附件卡片替换为文字卡片并展示文件内容 */
+  updateNoteTextCard: (
+    nodeId: string,
+    input: { title?: string; content: string; markdown: boolean },
+  ) => Promise<void>
   /** 更新笔记独立尺寸，最小 280×240，无上限 */
   updateNoteSize: (nodeId: string, width: number, height: number) => Promise<void>
   runAnswer: (nodeId: string) => Promise<void>
@@ -512,7 +533,13 @@ export const useGraphStore = create<GraphState>()((set, get) => {
   const createNoteNode = async (
     x: number,
     y: number,
-    input?: { noteKind?: NoteKind; content?: string; attachments?: string[] },
+    input?: {
+      noteKind?: NoteKind
+      content?: string
+      attachments?: string[]
+      title?: string
+      noteMarkdown?: boolean
+    },
   ): Promise<NodeDTO | null> => {
     const projectId = get().currentProjectId
     if (!projectId) return null
@@ -991,6 +1018,24 @@ export const useGraphStore = create<GraphState>()((set, get) => {
         dropLastUndo(get().currentProjectId)
         patchNode(nodeId, (current) => ({ ...current, noteMarkdown: node.noteMarkdown }))
         window.alert('切换 Markdown 渲染失败，请稍后重试')
+      }
+    },
+
+    toggleNoteInContext: async (nodeId) => {
+      const node = get().nodes.find((item) => item.id === nodeId)?.data.node
+      if (!node || node.nodeType !== 'note') return
+      const noteInContext = !node.noteInContext
+      get().pushUndo(noteInContext ? '附件卡片进入上下文' : '附件卡片移出上下文')
+      // 先本地切换，保证右键菜单勾选与卡片提示即时响应，失败再回滚
+      patchNode(nodeId, (current) => ({ ...current, noteInContext }))
+      try {
+        const updated = await api.patchNode(nodeId, { noteInContext })
+        patchNode(nodeId, (current) => ({ ...current, ...updated }))
+      } catch (err) {
+        console.warn('切换上下文开关失败', err)
+        dropLastUndo(get().currentProjectId)
+        patchNode(nodeId, (current) => ({ ...current, noteInContext: node.noteInContext }))
+        window.alert('切换上下文开关失败，请稍后重试')
       }
     },
 
@@ -1691,6 +1736,8 @@ export const useGraphStore = create<GraphState>()((set, get) => {
           noteKind: input.noteKind,
           content: input.content,
           attachments: input.attachmentId ? [input.attachmentId] : [],
+          title: input.title,
+          noteMarkdown: input.markdown,
         })
       } catch (err) {
         dropLastUndo(projectId)
@@ -1752,6 +1799,25 @@ export const useGraphStore = create<GraphState>()((set, get) => {
       } catch (err) {
         console.warn('写入附件卡片失败', err)
         get().showToast('写入附件卡片失败')
+      }
+    },
+
+    updateNoteTextCard: async (nodeId, input) => {
+      const node = get().nodes.find((item) => item.id === nodeId)?.data.node
+      if (!node || node.nodeType !== 'note') return
+      try {
+        const updated = await api.patchNode(nodeId, {
+          noteKind: 'text',
+          content: input.content,
+          noteMarkdown: input.markdown,
+          // 替换为文本卡片时清空原附件，避免残留旧文件
+          attachments: [],
+          ...(input.title ? { title: input.title } : {}),
+        })
+        patchNode(nodeId, (current) => ({ ...current, ...updated }))
+      } catch (err) {
+        console.warn('导入文本内容失败', err)
+        get().showToast('导入文本内容失败')
       }
     },
 

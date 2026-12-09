@@ -43,6 +43,8 @@
   --accent-lightness: 60%;
   --accent: hsl(var(--theme-hue) 62% var(--accent-lightness));
   --accent-dim: hsl(var(--theme-hue) 62% var(--accent-lightness) / 0.14);
+  /* 次强调色：连接点与连线方向箭头使用，比主强调色更克制 */
+  --accent-secondary: hsl(var(--theme-hue) 48% 54%);
   --on-accent: #08090c;
   --danger: #f87171;
 
@@ -87,6 +89,8 @@
   --selection-text: #101216;
   --accent: hsl(var(--theme-hue) 62% var(--accent-lightness));
   --accent-dim: hsl(var(--theme-hue) 62% var(--accent-lightness) / 0.14);
+  /* 次强调色：浅色主题下略提明度、降低饱和度 */
+  --accent-secondary: hsl(var(--theme-hue) 46% 47%);
   --on-accent: #ffffff;
   --danger: #dc2626;
 
@@ -147,6 +151,7 @@
   --color-muted: var(--text-muted);
   --color-accent: var(--accent);
   --color-accent-dim: var(--accent-dim);
+  --color-accent-secondary: var(--accent-secondary);
   --color-on-accent: var(--on-accent);
   --color-danger: var(--danger);
   --color-edge: var(--edge);
@@ -238,6 +243,15 @@ body {
   user-select: text !important;
   -webkit-user-select: text !important;
   cursor: text;
+}
+
+/* 多选状态下整组拖动优先于选中文字：正文文字不再接管指针，
+   事件落到卡片容器上启动拖动；输入框 / 文本域保留编辑能力 */
+.is-multi-select .react-flow__node .selectable-text:not(input):not(textarea),
+.is-multi-select .react-flow__node .selectable-text:not(input):not(textarea) * {
+  pointer-events: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 /* 文字选中高亮：卡片、输入框、笔记正文统一使用主题色低饱和版本 */
@@ -711,7 +725,7 @@ button.thinking-toggle:not(:disabled):active {
   padding: 0;
   border-radius: 999px;
   border: 2px solid color-mix(in srgb, var(--bg-card) 82%, transparent);
-  background: var(--accent);
+  background: var(--accent-secondary);
   opacity: 0.85;
   z-index: 7;
   cursor: crosshair;
@@ -725,18 +739,21 @@ button.thinking-toggle:not(:disabled):active {
 .card-connect-dot:hover {
   opacity: 1;
   transform: scale(1.18);
+  background: var(--accent);
   box-shadow: 0 0 0 4px var(--accent-dim);
 }
 
 .card-connect-dot.is-connectable {
   opacity: 1;
   transform: scale(1.12);
+  background: var(--accent);
 }
 
 /* 拖拽起点：最大强调，明确连线从哪个点出发 */
 .card-connect-dot.is-source {
   opacity: 1;
   transform: scale(1.3);
+  background: var(--accent);
   box-shadow: 0 0 0 5px var(--accent-dim);
 }
 
@@ -744,6 +761,7 @@ button.thinking-toggle:not(:disabled):active {
 .card-connect-dot.is-snapped {
   opacity: 1;
   transform: scale(1.45);
+  background: var(--accent);
   box-shadow: 0 0 0 6px var(--accent-dim);
 }
 

@@ -83,10 +83,10 @@ def get_path(db: Session, node: ConversationNode) -> list[ConversationNode]:
 
 
 def get_ancestor_chain(db: Session, node: ConversationNode) -> list[ConversationNode]:
-    """返回当前节点的全部 chat 祖先，按稳定拓扑序。
+    """返回当前节点的全部上下文祖先，按稳定拓扑序。
 
     - 沿 NodeEdge 反向遍历，收集全部祖先（含笔记）；
-    - 笔记只参与拓扑排序，不进入结果；
+    - 笔记默认只参与拓扑排序；勾选「卡片进入上下文」的笔记保留在结果中；
     - 多父节点时按 created_at + id 稳定排序；
     - 环或脏数据最多处理 MAX_DEPTH 层，不阻塞回答。
     """
@@ -150,8 +150,46 @@ def get_ancestor_chain(db: Session, node: ConversationNode) -> list[Conversation
     return [
         nodes[node_id]
         for node_id in ordered
-        if node_id in nodes and nodes[node_id].node_type == "chat"
+        if node_id in nodes
+        and (
+            nodes[node_id].node_type == "chat"
+            # 勾选进入上下文的附件卡片作为独立 user 消息插入
+            or (
+                nodes[node_id].node_type == "note"
+                and bool(getattr(nodes[node_id], "note_in_context", False))
+            )
+        )
     ]
+
+
+def _note_context_content(
+    note: ConversationNode,
+    attachments_for: Callable[[ConversationNode], tuple[str, list[dict], list[dict]]] | None,
+) -> str | list[dict] | None:
+    """拼一条附件卡片进入上下文时的 user 内容；空卡片返回 None。
+
+    文字卡片使用正文；媒体 / 文件卡片沿用节点附件的注入规则，
+    服务商能力判定与提问附件一致（不支持的附件由 build_message_parts 跳过）。
+    """
+    kind = getattr(note, "note_kind", "text") or "text"
+    title = (note.question or "").strip() or "附件卡片"
+    extra_text = ""
+    images: list[dict] = []
+    documents: list[dict] = []
+    if attachments_for is not None:
+        extra_text, images, documents = attachments_for(note)
+    # 只有文字卡片把正文当作内容；媒体卡片的正文为空
+    body = (note.answer or "").strip() if kind == "text" else ""
+    if not body and not extra_text and not images and not documents:
+        return None
+
+    text = f"【附件卡片：{title}】"
+    if body:
+        text = f"{text}\n{body}"
+    text += extra_text
+    if documents or images:
+        return [*documents, *images, {"type": "text", "text": text}]
+    return text
 
 
 def build_messages_from_ancestors(
@@ -159,9 +197,17 @@ def build_messages_from_ancestors(
     current: ConversationNode,
     attachments_for: Callable[[ConversationNode], tuple[str, list[dict], list[dict]]] | None = None,
 ) -> list[dict]:
-    """把全部 chat 祖先按顺序拼成 messages，最后追加当前问题。"""
+    """把全部上下文祖先按顺序拼成 messages，最后追加当前问题。
+
+    对话祖先保留 user + assistant 问答对；进入上下文的附件卡片只插入一条 user 消息。
+    """
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for ancestor in ancestors:
+        if ancestor.node_type == "note":
+            content = _note_context_content(ancestor, attachments_for)
+            if content is not None:
+                messages.append({"role": "user", "content": content})
+            continue
         messages.append(
             {"role": "user", "content": _user_content(ancestor, attachments_for)}
         )

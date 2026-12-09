@@ -327,6 +327,7 @@ def import_project(
                 collapsed=item.collapsed,
                 branch_above=item.branch_above,
                 note_markdown=item.note_markdown,
+                note_in_context=item.note_in_context,
                 node_type=item.node_type,
                 note_kind=item.note_kind,
                 width=item.width,
@@ -594,8 +595,8 @@ def create_note(
     note = ConversationNode(
         project_id=project_id,
         parent_id=None,
-        # 附件卡片默认用文件名做标题，用户可在卡片上改名
-        question=metas[0]["name"] if metas else "",
+        # 附件卡片默认用文件名做标题；纯文本导入可用 title 覆盖
+        question=payload.title or (metas[0]["name"] if metas else ""),
         answer=payload.content if kind == "text" else "",
         reasoning="",
         origin="user",
@@ -604,6 +605,7 @@ def create_note(
         attachments=json.dumps(metas, ensure_ascii=False),
         node_type="note",
         note_kind=kind,
+        note_markdown=payload.note_markdown if kind == "text" else False,
         pinned=False,
         width=default_size[0],
         height=default_size[1],
@@ -688,6 +690,7 @@ def restore_nodes(
                 collapsed=item.collapsed,
                 branch_above=item.branch_above,
                 note_markdown=item.note_markdown,
+                note_in_context=item.note_in_context,
                 node_type=item.node_type,
                 note_kind=item.note_kind,
                 width=item.width,

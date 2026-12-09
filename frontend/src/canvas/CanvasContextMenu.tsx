@@ -13,6 +13,9 @@ interface CardMenuActions {
   /** 文字附件卡片：是否按 Markdown 渲染 */
   markdown?: boolean
   onToggleMarkdown?: () => void
+  /** 与对话卡片串联的附件卡片：内容是否进入上下文 */
+  noteInContext?: boolean
+  onToggleNoteInContext?: () => void
   onToggleCollapsed: () => void
   onToggleBranchAbove: () => void
 }
@@ -66,7 +69,7 @@ export function CanvasContextMenu({
 
   // 贴边时向内收，避免菜单被视口裁掉
   const width = 208
-  const height = card ? 190 : 112
+  const height = card ? 230 : 112
   const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
   const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
   // 右侧空间不足时，二级菜单向左展开；下方空间不足时向上对齐
@@ -153,6 +156,34 @@ export function CanvasContextMenu({
                   {card.markdown && <Check size={11} />}
                 </span>
                 <span className="flex-1">使用MarkDown格式</span>
+              </button>
+            )}
+            {card.onToggleNoteInContext && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={card.noteInContext}
+                onClick={() => {
+                  card.onToggleNoteInContext?.()
+                  onClose()
+                }}
+                className={[
+                  'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors duration-150',
+                  card.noteInContext
+                    ? 'bg-accent-dim text-accent'
+                    : 'text-body hover:bg-ghost-border hover:text-ink',
+                ].join(' ')}
+              >
+                <span
+                  aria-hidden="true"
+                  className={[
+                    'flex h-4 w-4 shrink-0 items-center justify-center rounded border',
+                    card.noteInContext ? 'border-accent bg-accent-dim text-accent' : 'border-strong',
+                  ].join(' ')}
+                >
+                  {card.noteInContext && <Check size={11} />}
+                </span>
+                <span className="flex-1">卡片进入上下文</span>
               </button>
             )}
             {card.showBranchAbove && (

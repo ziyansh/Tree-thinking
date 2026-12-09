@@ -42,6 +42,7 @@ import { NOTE_DEFAULT_HEIGHT, NOTE_DEFAULT_WIDTH, useGraphStore } from '../store
 import type { GraphFlowNode } from '../store/graphStore'
 import { api } from '../api/client'
 import { DOT_COLORS, resolveTheme, cardFontScale } from '../lib/theme'
+import { readPlainTextFile } from '../lib/plainText'
 import { collapsedCardHeight } from '../lib/cardLayout'
 import { useSpacePressed } from '../lib/spaceKey'
 import {
@@ -311,6 +312,7 @@ function CanvasInner() {
   const toggleCollapsed = useGraphStore((state) => state.toggleCollapsed)
   const toggleBranchAbove = useGraphStore((state) => state.toggleBranchAbove)
   const toggleNoteMarkdown = useGraphStore((state) => state.toggleNoteMarkdown)
+  const toggleNoteInContext = useGraphStore((state) => state.toggleNoteInContext)
   const selectedNodeIds = useGraphStore((state) => state.selectedNodeIds)
   const focusRequest = useGraphStore((state) => state.focusRequest)
   const savePosition = useGraphStore((state) => state.savePosition)
@@ -347,6 +349,18 @@ function CanvasInner() {
   const menuNode = cardMenu
     ? (nodes.find((item) => item.id === cardMenu.nodeId)?.data.node ?? null)
     : null
+  /** 节点类型索引：判断附件卡片是否与对话卡片串联（决定是否显示「卡片进入上下文」） */
+  const nodeTypeById = useMemo(
+    () => new Map(nodes.map((item) => [item.id, item.data.node.nodeType])),
+    [nodes],
+  )
+  const menuNoteLinkedToChat =
+    menuNode?.nodeType === 'note' &&
+    edgesData.some(
+      (edge) =>
+        (edge.sourceId === menuNode.id && nodeTypeById.get(edge.targetId) === 'chat') ||
+        (edge.targetId === menuNode.id && nodeTypeById.get(edge.sourceId) === 'chat'),
+    )
   /** 空白处指针状态：按下坐标、延迟计时与是否已进入平移 */
   const pointerRef = useRef<PanePointerState | null>(null)
   /** 平移开始时的视口，位移按屏幕像素累加 */
@@ -815,7 +829,28 @@ function CanvasInner() {
           setConnectionPreviewLeaving(false)
         }, 140)
 
-        if (targetId) toggleConnection(targetId)
+        if (targetId) {
+          toggleConnection(targetId)
+        } else if (event) {
+          // 仅当松手位置仍在画布容器内时触发「松开连接线逻辑」
+          const releasedOnCanvas =
+            event.clientX >= bounds.left &&
+            event.clientX <= bounds.right &&
+            event.clientY >= bounds.top &&
+            event.clientY <= bounds.bottom
+          const action = useGraphStore.getState().preferences.noteLinkReleaseAction
+          const shouldOpen =
+            releasedOnCanvas &&
+            (action === 'note' || (action === 'shift-note' && event.shiftKey))
+          if (shouldOpen) {
+            setCardMenu({
+              nodeId: null,
+              x: event.clientX,
+              y: event.clientY,
+              newCard: true,
+            })
+          }
+        }
       }
 
       const handleUp = (event: PointerEvent) => finish(event)
@@ -1654,6 +1689,7 @@ function CanvasInner() {
           orthogonal: preferences.noteLinkStyle === 'orthogonal',
           dimmed: connectionDragging,
           showArrow: !bothAttachments,
+          arrowScale: cardFontScale(preferences.cardFontSize),
           onHoverChange: handleConnectionHover,
         },
       })
@@ -2064,6 +2100,26 @@ function CanvasInner() {
         files.forEach((file, index) => {
           void (async () => {
             try {
+              const maxMb = useGraphStore.getState().preferences.maxUploadMb || 20
+              if (file.size > maxMb * 1024 * 1024) {
+                useGraphStore.getState().showToast(`「${file.name}」超过 ${maxMb}MB，已跳过`)
+                return
+              }
+              // 纯文本文件读取内容直接创建文字卡片，.md 自动开启 Markdown 渲染
+              const text = await readPlainTextFile(file)
+              if (text) {
+                await createNoteFromPaste(
+                  point.x + index * (NOTE_DEFAULT_WIDTH + 40),
+                  point.y,
+                  {
+                    noteKind: 'text',
+                    content: text.content,
+                    title: file.name,
+                    markdown: text.markdown,
+                  },
+                )
+                return
+              }
               const attachment = await api.uploadAttachment(file, { parse: false })
               const noteKind =
                 attachment.kind === 'image' ||
@@ -2141,6 +2197,8 @@ function CanvasInner() {
         layoutAnimating ? 'layout-animating' : '',
         // 拖动期间由样式层关闭毛玻璃/阴影等重效果
         isNodeDragging ? 'is-node-dragging' : '',
+        // 多选状态下拖动整组优先于选中文字（样式见 theme.css）
+        selectedNodeIds.length > 1 ? 'is-multi-select' : '',
       ].join(' ')}
       // 空格按下时在 capture 阶段接管指针，卡片/输入框上的拖动也一律平移画布
       onPointerDownCapture={handleSpacePanDown}
@@ -2396,6 +2454,11 @@ function CanvasInner() {
                   onToggleMarkdown:
                     menuNode.nodeType === 'note' && menuNode.noteKind === 'text'
                       ? () => void toggleNoteMarkdown(menuNode.id)
+                      : undefined,
+                  noteInContext: menuNode.noteInContext,
+                  onToggleNoteInContext:
+                    menuNode.nodeType === 'note' && menuNoteLinkedToChat
+                      ? () => void toggleNoteInContext(menuNode.id)
                       : undefined,
                   onToggleCollapsed: () => void toggleCollapsed(menuNode.id),
                   onToggleBranchAbove: () => void toggleBranchAbove(menuNode.id),

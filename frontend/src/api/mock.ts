@@ -92,6 +92,7 @@ function makeRoot(projectId: string): NodeDTO {
     collapsed: false,
     branchAbove: false,
     noteMarkdown: false,
+    noteInContext: false,
     nodeType: 'chat',
     noteKind: 'text',
     width: null,
@@ -348,6 +349,7 @@ function makeNode(init: Partial<NodeDTO> & { projectId: string; parentId: string
     collapsed: init.collapsed ?? false,
     branchAbove: init.branchAbove ?? false,
     noteMarkdown: init.noteMarkdown ?? false,
+    noteInContext: init.noteInContext ?? false,
     nodeType: init.nodeType ?? 'chat',
     noteKind: init.noteKind ?? 'text',
     width: init.width ?? null,
@@ -749,6 +751,7 @@ export const mockApi: ApiClient = {
     if (patch.collapsed !== undefined) node.collapsed = patch.collapsed
     if (patch.branchAbove !== undefined) node.branchAbove = patch.branchAbove
     if (patch.noteMarkdown !== undefined) node.noteMarkdown = patch.noteMarkdown
+    if (patch.noteInContext !== undefined) node.noteInContext = patch.noteInContext
     if (patch.title !== undefined) {
       node.question = patch.title
       // 用户手动编辑标题后标记，重新提交提问时不再自动覆盖
@@ -808,9 +811,10 @@ export const mockApi: ApiClient = {
       status: 'done',
       nodeType: 'note',
       noteKind: kind,
-      // 附件笔记默认用文件名做标题
-      question: kind === 'text' ? '' : (metadatas[0]?.name ?? ''),
+      // 附件笔记默认用文件名做标题；纯文本导入可用标题覆盖
+      question: kind === 'text' ? (input.title ?? '') : (metadatas[0]?.name ?? ''),
       answer: kind === 'text' ? (input.content ?? '') : '',
+      noteMarkdown: kind === 'text' ? (input.noteMarkdown ?? false) : false,
       attachments: metadatas.slice(0, 1),
       width: NOTE_DEFAULT_WIDTH,
       height: kind === 'audio' ? 140 : kind === 'file' ? 160 : kind === 'text' || kind === 'blank' ? NOTE_DEFAULT_HEIGHT : 260,
@@ -1331,14 +1335,14 @@ export const mockApi: ApiClient = {
     }
     // 笔记连线：粗细与 edgeWidth 使用同一范围 0.5–12，颜色按 #rrggbb 校验并转小写
     if (patch.noteLinkStyle !== undefined) settings.noteLinkStyle = patch.noteLinkStyle
+    if (patch.noteLinkReleaseAction !== undefined) {
+      settings.noteLinkReleaseAction = patch.noteLinkReleaseAction
+    }
     if (patch.noteLinkWidth !== undefined) {
       settings.noteLinkWidth = Math.min(12, Math.max(0.5, patch.noteLinkWidth))
     }
     if (patch.noteLinkColor !== undefined && /^#[0-9a-fA-F]{6}$/.test(patch.noteLinkColor)) {
       settings.noteLinkColor = patch.noteLinkColor.toLowerCase()
-    }
-    if (patch.noteLinkReleaseAction !== undefined) {
-      settings.noteLinkReleaseAction = patch.noteLinkReleaseAction
     }
     if (patch.themeMode !== undefined) settings.themeMode = patch.themeMode
     if (patch.timeFormat !== undefined) settings.timeFormat = patch.timeFormat

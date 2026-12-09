@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import type {
   CanvasStyle,
   ModelProvider,
+  NoteLinkReleaseAction,
   NoteLinkStyle,
   PointerMode,
   ReasoningEffort,
@@ -90,6 +91,8 @@ interface SettingsForm {
   edgeWidth: number
   edgeColor: string
   noteLinkStyle: NoteLinkStyle
+  /** 连线拖到画布空白处松手时的动作 */
+  noteLinkReleaseAction: NoteLinkReleaseAction
   themeMode: ThemeMode
   timeFormat: TimeFormat
   canvasStyle: CanvasStyle
@@ -135,6 +138,7 @@ function fromSettings(data: SettingsDTO): SettingsForm {
     edgeWidth: data.edgeWidth,
     edgeColor: data.edgeColor,
     noteLinkStyle: data.noteLinkStyle ?? 'orthogonal',
+    noteLinkReleaseAction: data.noteLinkReleaseAction ?? 'none',
     themeMode: data.themeMode,
     timeFormat: data.timeFormat,
     canvasStyle: data.canvasStyle,
@@ -813,6 +817,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     edgeWidth: 1.5,
     edgeColor: '#454549',
     noteLinkStyle: 'orthogonal',
+    noteLinkReleaseAction: 'none',
     themeMode: 'system',
     timeFormat: '24h',
     canvasStyle: 'none',
@@ -941,6 +946,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
         edgeWidth: form.edgeWidth,
         edgeColor: form.edgeColor,
         noteLinkStyle: form.noteLinkStyle,
+        noteLinkReleaseAction: form.noteLinkReleaseAction,
         themeMode: form.themeMode,
         timeFormat: form.timeFormat,
         canvasStyle: form.canvasStyle,
@@ -1454,6 +1460,55 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       </Row>
                     </Section>
 
+                    <Section title="连线">
+                      <Row label="连线颜色" hint="所有卡片连线统一使用该颜色">
+                        <ColorField
+                          ariaLabel="连线颜色"
+                          value={form.edgeColor}
+                          onChange={(edgeColor) => setForm({ ...form, edgeColor })}
+                        />
+                      </Row>
+
+                      <Row label="连线粗细" hint="0.5–12，步长 0.5">
+                        <SliderNumber
+                          value={form.edgeWidth}
+                          onChange={(edgeWidth) => setForm({ ...form, edgeWidth })}
+                          min={0.5}
+                          max={12}
+                          step={0.5}
+                        />
+                      </Row>
+
+                      <Row label="连线样式" hint="所有卡片连线统一使用该样式；默认直角线">
+                        <ChoiceGroup
+                          value={form.noteLinkStyle}
+                          options={[
+                            { value: 'curved', label: '曲线' },
+                            { value: 'orthogonal', label: '直角线' },
+                          ]}
+                          onChange={(noteLinkStyle) => setForm({ ...form, noteLinkStyle })}
+                        />
+                      </Row>
+
+                      <Row
+                        label="松开连接线逻辑"
+                        hint="拖动连线在画布空白处松手时：无动作，或打开新建卡片选项（可限定按住 Shift）"
+                      >
+                        <SelectRow
+                          ariaLabel="松开连接线逻辑"
+                          value={form.noteLinkReleaseAction}
+                          options={[
+                            { value: 'none', label: '无动作' },
+                            { value: 'shift-note', label: '按住Shift打开新建选项' },
+                            { value: 'note', label: '新建选项' },
+                          ]}
+                          onChange={(noteLinkReleaseAction) =>
+                            setForm({ ...form, noteLinkReleaseAction })
+                          }
+                        />
+                      </Row>
+                    </Section>
+
                     <Section title="指针">
                       <Row
                         label="触摸板逻辑"
@@ -1553,37 +1608,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                           min={12}
                           max={24}
                           step={1}
-                        />
-                      </Row>
-                    </Section>
-
-                    <Section title="连线">
-                      <Row label="连线颜色" hint="所有卡片连线统一使用该颜色">
-                        <ColorField
-                          ariaLabel="连线颜色"
-                          value={form.edgeColor}
-                          onChange={(edgeColor) => setForm({ ...form, edgeColor })}
-                        />
-                      </Row>
-
-                      <Row label="连线粗细" hint="0.5–12，步长 0.5">
-                        <SliderNumber
-                          value={form.edgeWidth}
-                          onChange={(edgeWidth) => setForm({ ...form, edgeWidth })}
-                          min={0.5}
-                          max={12}
-                          step={0.5}
-                        />
-                      </Row>
-
-                      <Row label="连线样式" hint="所有卡片连线统一使用该样式；默认直角线">
-                        <ChoiceGroup
-                          value={form.noteLinkStyle}
-                          options={[
-                            { value: 'curved', label: '曲线' },
-                            { value: 'orthogonal', label: '直角线' },
-                          ]}
-                          onChange={(noteLinkStyle) => setForm({ ...form, noteLinkStyle })}
                         />
                       </Row>
                     </Section>

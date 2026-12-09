@@ -85,7 +85,7 @@ def test_merged_branches_collect_all_ancestors_in_topo_order(client, monkeypatch
 
 
 def test_note_between_chats_is_skipped(client, monkeypatch):
-    """笔记串联在两张对话卡片之间时只参与遍历，不进入 messages。"""
+    """未勾选「卡片进入上下文」的笔记只参与遍历，不进入 messages。"""
     data = _create_project(client)
     project_id = data["project"]["id"]
     root_id = data["rootNode"]["id"]
@@ -104,6 +104,51 @@ def test_note_between_chats_is_skipped(client, monkeypatch):
     assert _users(captured["messages"]) == ["A", "B"]
     joined = "\n".join(str(message["content"]) for message in captured["messages"])
     assert "笔记正文不应进入上下文" not in joined
+
+
+def test_note_marked_in_context_is_included(client, monkeypatch):
+    """勾选「卡片进入上下文」的笔记在祖先链路中插入一条 user 消息。"""
+    data = _create_project(client)
+    project_id = data["project"]["id"]
+    root_id = data["rootNode"]["id"]
+    _ask(client, root_id, "A")
+    b = _create_start(client, project_id)
+    _ask(client, b["id"], "B")
+    note = client.post(
+        f"/api/projects/{project_id}/notes",
+        json={"x": 500, "y": 500, "content": "笔记正文进入上下文"},
+    ).json()
+    patched = client.patch(
+        f"/api/nodes/{note['id']}",
+        json={"title": "笔记标题", "noteInContext": True},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["noteInContext"] is True
+    _edge(client, project_id, root_id, note["id"])
+    _edge(client, project_id, note["id"], b["id"])
+
+    captured = _patch_llm(monkeypatch)
+    assert client.post(f"/api/nodes/{b['id']}/answer").status_code == 200
+    assert _users(captured["messages"]) == [
+        "A",
+        "【附件卡片：笔记标题】\n笔记正文进入上下文",
+        "B",
+    ]
+
+
+def test_note_in_context_flag_is_exported(client):
+    """「卡片进入上下文」开关随导出保留。"""
+    data = _create_project(client)
+    project_id = data["project"]["id"]
+    note = client.post(
+        f"/api/projects/{project_id}/notes",
+        json={"x": 500, "y": 500, "content": "正文"},
+    ).json()
+    client.patch(f"/api/nodes/{note['id']}", json={"noteInContext": True})
+
+    exported = client.get(f"/api/projects/{project_id}/export").json()
+    exported_note = next(item for item in exported["nodes"] if item["id"] == note["id"])
+    assert exported_note["noteInContext"] is True
 
 
 def test_removing_edge_changes_context(client, monkeypatch):

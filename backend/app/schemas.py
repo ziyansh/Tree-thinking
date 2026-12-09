@@ -174,8 +174,10 @@ class NodeOut(CamelModel):
     branch_above: bool = False
     # 文字附件卡片是否按 Markdown 渲染（支持 LaTeX 公式）
     note_markdown: bool = False
+    # 附件卡片内容是否进入模型上下文
+    note_in_context: bool = False
 
-    @field_validator("collapsed", "branch_above", "note_markdown", mode="before")
+    @field_validator("collapsed", "branch_above", "note_markdown", "note_in_context", mode="before")
     @classmethod
     def _null_flag(cls, value: Any) -> Any:
         """旧库补列后历史行为 NULL，按 False 处理。"""
@@ -272,6 +274,8 @@ class NodePatch(CamelModel):
     branch_above: bool | None = None
     # 文字附件卡片是否按 Markdown 渲染
     note_markdown: bool | None = None
+    # 附件卡片内容是否进入模型上下文
+    note_in_context: bool | None = None
     title: str | None = None
     # 用户原始提问（卡片顶部抽屉编辑后重新提交）
     prompt: str | None = None
@@ -297,6 +301,10 @@ class NoteCreate(CamelModel):
     attachments: list[str] = []
     # 文本笔记正文
     content: str = ""
+    # 文本卡片标题（导入纯文本文件时默认使用文件名）
+    title: str | None = None
+    # 文本卡片是否按 Markdown 渲染（.md 文件导入时自动开启）
+    note_markdown: bool = False
 
 
 class AttachmentLinkCreate(CamelModel):
@@ -389,6 +397,7 @@ class NodeRestoreItem(CamelModel):
     collapsed: bool = False
     branch_above: bool = False
     note_markdown: bool = False
+    note_in_context: bool = False
     node_type: str = "chat"
     note_kind: str = "text"
     width: float | None = None
@@ -573,6 +582,7 @@ class ImportNode(CamelModel):
     collapsed: bool = False
     branch_above: bool = False
     note_markdown: bool = False
+    note_in_context: bool = False
     node_type: str = "chat"
     note_kind: str = "text"
     width: float | None = None

@@ -89,6 +89,8 @@ class ConversationNode(Base):
     branch_above: Mapped[bool] = mapped_column(Boolean, default=False)
     # 文字附件卡片是否按 Markdown 渲染（支持 LaTeX 公式）
     note_markdown: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 附件卡片内容是否进入模型上下文（仅与对话卡片串联时生效）
+    note_in_context: Mapped[bool] = mapped_column(Boolean, default=False)
     # 节点类型：chat（问答卡片）/ note（笔记卡片，不参与连线与建议）
     node_type: Mapped[str] = mapped_column(String(16), default="chat")
     # 笔记子类型：text / image / video / audio / file；chat 节点忽略

@@ -22,6 +22,8 @@ export type ConnectionEdgeData = {
   dimmed?: boolean
   /** 是否在连线中点显示上下文方向箭头（附件↔附件不显示） */
   showArrow?: boolean
+  /** 方向箭头缩放：跟随卡片字号，与 --card-font-scale 一致 */
+  arrowScale?: number
   /** 鼠标进入 / 离开时回写当前 hover 的连线 id */
   onHoverChange?: (linkId: string | null) => void
   [key: string]: unknown
@@ -51,6 +53,8 @@ export function ConnectionEdge({
   const color = data?.color ?? 'var(--edge)'
   const width = data?.width ?? 1.5
   const dimmed = data?.dimmed ?? false
+  // 箭头随卡片字号缩放；基础尺寸在原有 10×7 上略微放大到 12×8.4
+  const arrowScale = data?.arrowScale ?? 1
 
   const [path] = data?.orthogonal
     ? getSmoothStepPath({
@@ -138,9 +142,9 @@ export function ConnectionEdge({
       />
       {arrow && (
         <path
-          d="M -5 -3.5 L 5 0 L -5 3.5 Z"
-          transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle})`}
-          fill={hovered ? 'var(--accent)' : color}
+          d="M -6 -4.2 L 6 0 L -6 4.2 Z"
+          transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle}) scale(${arrowScale})`}
+          fill={hovered ? 'var(--accent)' : 'var(--accent-secondary)'}
           style={{ pointerEvents: 'none' }}
         />
       )}

@@ -194,6 +194,8 @@ export interface ApiClient {
       branchAbove?: boolean
       /** 文字附件卡片是否按 Markdown 渲染 */
       noteMarkdown?: boolean
+      /** 附件卡片内容是否进入模型上下文 */
+      noteInContext?: boolean
       title?: string
       /** 用户原始提问（卡片顶部抽屉编辑后重新提交） */
       prompt?: string
@@ -220,6 +222,10 @@ export interface ApiClient {
       noteKind?: NoteKind
       attachments?: string[]
       content?: string
+      /** 文本卡片标题（导入纯文本文件时默认使用文件名） */
+      title?: string
+      /** 文本卡片是否按 Markdown 渲染 */
+      noteMarkdown?: boolean
     },
   ): Promise<NodeDTO>
   /** 新建没有父节点的起始对话卡片 */

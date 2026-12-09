@@ -124,6 +124,28 @@ def test_invalid_note_kind_falls_back_to_text(client):
     assert note["answer"] == "正文"
 
 
+def test_text_note_accepts_title_and_markdown(client):
+    """导入纯文本文件：可指定标题并自动开启 Markdown 渲染。"""
+    data = _create_project(client)
+    project_id = data["project"]["id"]
+
+    note = _create_note(
+        client,
+        project_id,
+        {
+            "x": 0,
+            "y": 0,
+            "noteKind": "text",
+            "content": "# 标题\n\n正文",
+            "title": "readme.md",
+            "noteMarkdown": True,
+        },
+    )
+    assert note["question"] == "readme.md"
+    assert note["answer"] == "# 标题\n\n正文"
+    assert note["noteMarkdown"] is True
+
+
 def test_text_note_markdown_toggle_persists(client):
     """文字附件卡片可切换 Markdown 渲染，并在图数据与导出中保留。"""
     data = _create_project(client)

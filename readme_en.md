@@ -11,8 +11,8 @@ Turn linear chat into an endlessly expanding tree of thought: every Q&A pair is 
 ## Features
 
 - **A conversation that becomes a map**: each card holds exactly one question and one answer, then offers several next directions. Pick one to continue in the current context, or start a branch of your own. Branches never overwrite each other, so comparing ideas stays easy.
-- **Connect any cards freely**: every card has two solid connection dots at the top-left and top-right, and either end can be dragged onto another card with magnetic snapping. A pair of cards keeps only one connection, and dragging the pair again disconnects it; context-bearing links show a small midpoint arrow for direction. A canvas may contain multiple start cards, and each card inherits the context of all its upstream ancestors.
-- **Attachment cards live on the canvas**: double-click empty space or right-click “New” to pick a card type, or simply paste to create an attachment card — blank, text, image, video, audio, or file. A blank card turns into the matching type after you choose a file inside the card. Media previews in proportion and plays inline, and images open in a large overlay. Attachments can be chained with any card like chat cards, but their content never enters the model context, and a chained attachment says so explicitly.
+- **Connect any cards freely**: every card has two solid connection dots at the top-left and top-right, and either end can be dragged onto another card with magnetic snapping. A pair of cards keeps only one connection, and dragging the pair again disconnects it; context-bearing links show a small midpoint arrow for direction. Releasing a drag on empty canvas can do nothing or open the new-card menu, depending on Settings. A canvas may contain multiple start cards, and each card inherits the context of all its upstream ancestors.
+- **Attachment cards live on the canvas**: double-click empty space or right-click “New” to pick a card type, or simply paste to create an attachment card — blank, text, image, video, audio, or file. A blank card turns into the matching type after you choose a file inside the card. Media previews in proportion and plays inline, and images open in a large overlay. Attachments can be chained with any card like chat cards; an attachment chained with chat cards offers “Card enters context” in its right-click menu, and once checked its content enters downstream answers with a clear on-card hint.
 - **Ask with your material**: drop images, PDFs, text, video, or audio into the input. Attachments collapse when there are several, and each one opens in its original form; long PDFs warn about cost and context risk before you submit. Pasted files are stored locally by default and parsed only on submit; you can switch to parse-on-paste in Settings, with a cost warning.
 - **Thinking and web search stay inside the card**: reasoning is folded into the card and expands when needed; with web search on, answers list their sources at the bottom-left and open a source drawer from the card.
 - **Local or online, one codebase**: local mode is single-user with no login by default; server mode adds multi-account registration and keeps canvases, attachments, settings, and keys isolated per account.
@@ -219,7 +219,7 @@ Check the artifacts and generate SHA256:
 4. **Compare branches**: any card can fork, and later content in one branch never affects another.
 5. **Manage canvases**: create, switch, rename, and delete canvases from the left sidebar.
 6. **Create cards**: double-click empty space to open the “New” menu, then choose Chat card, Note card, or Attachment card; a note card is a text attachment card, and an attachment card becomes the matching type after you click “Choose file” inside it. Right-click any card to collapse / expand it; attachment cards can re-upload a file, and text cards can toggle Markdown rendering.
-7. **Adjust settings**: the gear at the bottom-left opens Model service / Canvas / Appearance tabs, and changes apply immediately.
+7. **Adjust settings**: the gear at the bottom-left opens Model service / Canvas / Appearance tabs, and changes apply immediately; connection color, width, style, and the connection-release action live under Canvas → Connections.
 8. **Search**: `Ctrl+F` searches card titles and bodies within the current canvas; the sidebar search box searches all canvases. A single click aims the camera at the matched keyword: in-canvas search keeps the highlight after flashing, while sidebar search only flashes and then returns the text to normal; sidebar jumps switch the canvas first and then fit the zoom. Only a quick double-click on the same in-canvas result zooms to 100%.
 9. **Undo, save, delete**: `Ctrl+Z` undoes, `Ctrl+S` saves, and `Delete` removes selected cards (including start cards).
 
@@ -253,7 +253,7 @@ Check thinking mode and the model name under Settings → Model service.
 
 **How do I change the theme?**
 
-Settings → Appearance offers follow system / light / dark, plus accent hue and edge colors.
+Settings → Appearance offers follow system / light / dark plus accent hue; connection color, width, style, and the connection-release action live under Settings → Canvas → Connections.
 
 **How do I only change the defaults?**
 
@@ -335,12 +335,16 @@ Versioning: each conversation iteration bumps one minor version (0.1.x) unless a
 
 ### 0.4.1 — 2026-12-08
 - Added: every card has two solid connection dots at the top-left and top-right; either end can start a drag with whole-card magnetic snapping. A pair of cards is treated as one connection regardless of drag direction, and dragging it again disconnects it.
-- Added: context-bearing links show a small midpoint arrow for direction (attachment-to-attachment links show none); the backend still stores the DAG in a unified edge table and rejects self-loops and cycles.
+- Added: context-bearing links show a small midpoint arrow for direction (attachment-to-attachment links show none); the arrow and connection dots use the secondary accent and switch to the primary accent on hover, and the arrow scales with the card font size with a slightly larger base size. The backend still stores the DAG in a unified edge table and rejects self-loops and cycles.
 - Added: right-click → “New” submenu with Chat card, Note card, and Attachment card; double-clicking empty canvas opens the same menu. A note card is a text attachment card; an attachment card starts blank and becomes an image / video / audio / file card after choosing a file inside it.
-- Added: DAG context inheritance. Answers collect every recursive ancestor of the current card in a stable topological order; attachment cards participate in traversal but never enter the context, and a chained attachment shows “attachment content does not enter the context”.
+- Added: DAG context inheritance. Answers collect every recursive ancestor of the current card in a stable topological order; attachment cards participate in traversal only by default. An attachment chained with chat cards can check “Card enters context”, after which its body or file enters downstream answers as a separate message with an on-card hint; PDF page-count and model-capability warnings match prompt attachments.
 - Added: attachment card kinds `noteKind` (blank / text / image / video / audio / file). Pasting text creates a text attachment card; pasting an image, video, audio, or file creates the matching card. Media previews and plays inline without a border, and images open in a large overlay.
 - Added: an attachment card right-click menu. Non-text cards offer “Re-upload” to pick a replacement file; text cards offer a “Use MarkDown format” toggle that renders the body as Markdown with LaTeX math support, persisted with the canvas and export.
+- Added: double-clicking the content area of a non-text attachment card quickly picks a replacement file; an image opens its large preview on single click and picks a new image on double click, and double-clicking a video no longer triggers native fullscreen.
+- Added: uploading or pasting a plain-text file (.txt / .md, etc.) reads its content into a text attachment card instead of a generic file attachment, and `.md` enables Markdown rendering automatically.
+- Improved: Ctrl-clicking an attachment card (including an image) toggles selection instead of opening the preview; with multiple cards selected, dragging any selected card body moves the whole group, and dragging takes priority over text selection.
 - Added: Settings → Model service → General → “Auto upload and parse files on paste”, off by default. When off, pasted files are stored locally and parsed by the Files API only on submit; when on, the previous parse-on-paste behavior is kept with a cost warning.
+- Added: Settings → Canvas → Connections now has a “Connection release action”: no action (default), Shift opens the new-card options, or always open the new-card options. Releasing a dragged connection on empty canvas opens the new-card menu accordingly, and the Connections group has moved from Appearance to Canvas.
 - Improved: the “logical line / main chain / branch line / bus” concepts are fully removed, and every card connection is rendered by one unified edge style. Settings → Connections now only has color, width, and style (curve / orthogonal, orthogonal by default).
 - Improved: the context menu behaves like Windows / browser menus and closes after a menu item click, focus loss, resize, scroll, or page hide.
 - Improved: auto-layout is now a layered DAG: serial chains extend to the right, parallel siblings stack vertically, attachment cards participate, and ghost follow-up areas plus collapsed heights still participate in collision resolution.
@@ -348,7 +352,7 @@ Versioning: each conversation iteration bumps one minor version (0.1.x) unless a
 - Improved: dark-theme non-accent colors are now neutral gray, including backgrounds, borders, text, default edges, and the canvas dot grid.
 - Added: server-side upload size limit configurable via `MAX_UPLOAD_MB` (default 20MB, binary units); desktop attachments use file links that record the original path without copying the file, and saved / exported canvases never embed file contents.
 - Fixed: deleting a card keeps descendants that still have another parent and only cascades to descendants left without any parent; the unique-root and undeletable-root restrictions are removed.
-- Docs: the development guide now covers the DAG edge model, context algorithm, attachment card kinds, deferred parsing, and DAG auto-layout.
+- Docs: the development guide now covers the DAG edge model, context algorithm, attachment card kinds and “Card enters context”, plain-text file import, deferred parsing, DAG auto-layout, and connection interactions (including the connection-release action).
 - Version: bumped to 0.4.1.
 
 ### 0.4.0 — 2026-12-07

@@ -81,6 +81,8 @@ export interface NodeDTO {
   branchAbove: boolean
   /** 文字附件卡片是否按 Markdown 渲染（支持 LaTeX 公式） */
   noteMarkdown: boolean
+  /** 附件卡片内容是否进入模型上下文（仅与对话卡片串联时生效） */
+  noteInContext: boolean
   /** 节点类型：chat 问答卡片 / note 笔记卡片 */
   nodeType: 'chat' | 'note'
   /** 笔记子类型；chat 节点为 text（忽略） */

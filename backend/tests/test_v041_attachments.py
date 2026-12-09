@@ -101,7 +101,7 @@ def test_answer_parses_once_and_reuses_file_id(client, monkeypatch):
 
 
 def test_note_attachment_is_never_parsed(client, monkeypatch):
-    """笔记不进入上下文，因此附件笔记永远不调用外部解析。"""
+    """未勾选进入上下文的笔记附件永远不调用外部解析。"""
     calls = _patch_parsers(monkeypatch)
     _patch_llm(monkeypatch)
 
@@ -128,6 +128,45 @@ def test_note_attachment_is_never_parsed(client, monkeypatch):
     client.post(f"/api/nodes/{root_id}/question", json={"question": "普通问题"})
     assert client.post(f"/api/nodes/{root_id}/answer").status_code == 200
     assert calls == {"document": 0, "ark": 0}
+
+
+def test_note_in_context_attachment_is_parsed(client, monkeypatch):
+    """勾选进入上下文且位于祖先链上的笔记附件，提交时按提问附件规则解析。"""
+    calls = _patch_parsers(monkeypatch)
+    _patch_llm(monkeypatch)
+
+    uploaded = _upload(client, "doc.pdf", b"%PDF-1.4", "application/pdf", parse=False)
+    data = _create_project(client)
+    project_id = data["project"]["id"]
+    root_id = data["rootNode"]["id"]
+    client.post(f"/api/nodes/{root_id}/question", json={"question": "A"})
+
+    note = client.post(
+        f"/api/projects/{project_id}/notes",
+        json={"x": 600, "y": 100, "noteKind": "file", "attachments": [uploaded["id"]]},
+    ).json()
+    assert (
+        client.patch(
+            f"/api/nodes/{note['id']}", json={"noteInContext": True}
+        ).status_code
+        == 200
+    )
+
+    b = client.post(
+        f"/api/projects/{project_id}/start-cards", json={"x": 900, "y": 100}
+    ).json()
+    client.post(f"/api/nodes/{b['id']}/question", json={"question": "B"})
+    client.post(
+        f"/api/projects/{project_id}/edges",
+        json={"sourceId": root_id, "targetId": note["id"]},
+    )
+    client.post(
+        f"/api/projects/{project_id}/edges",
+        json={"sourceId": note["id"], "targetId": b["id"]},
+    )
+
+    assert client.post(f"/api/nodes/{b['id']}/answer").status_code == 200
+    assert calls["document"] == 1
 
 
 def test_local_file_link_requires_desktop_mode(client, tmp_path):

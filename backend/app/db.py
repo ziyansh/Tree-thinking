@@ -66,6 +66,8 @@ _EXTRA_COLUMNS = {
         "branch_above": "BOOLEAN NOT NULL DEFAULT 0",
         # 文字附件卡片是否按 Markdown 渲染
         "note_markdown": "BOOLEAN NOT NULL DEFAULT 0",
+        # 附件卡片内容是否进入模型上下文
+        "note_in_context": "BOOLEAN NOT NULL DEFAULT 0",
         # 笔记子类型：text / image / video / audio / file
         "note_kind": "VARCHAR(16) NOT NULL DEFAULT 'text'",
     },

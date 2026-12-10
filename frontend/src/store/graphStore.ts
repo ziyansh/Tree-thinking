@@ -111,7 +111,7 @@ const DEFAULT_PREFERENCES: Preferences = {
   autosaveMinutes: 5,
   undoSteps: 10,
   themeHue: 173,
-  edgeWidth: 1.5,
+  edgeWidth: 2.0,
   edgeColor: '#454549',
   noteLinkStyle: 'orthogonal',
   noteLinkReleaseAction: 'none',
@@ -314,6 +314,46 @@ function findRootNode(nodes: NodeDTO[]): NodeDTO | undefined {
   return nodes.find((node) => node.parentId === null && node.nodeType === 'chat')
 }
 
+/** 附件卡片是否被串联在对话卡片之间：上游与下游都能沿连接方向到达对话卡片 */
+function isNoteBetweenChats(nodes: NodeDTO[], edges: EdgeDTO[], noteId: string): boolean {
+  const typeById = new Map(nodes.map((node) => [node.id, node.nodeType]))
+  if (typeById.get(noteId) !== 'note') return false
+
+  const upstreamSeen = new Set<string>([noteId])
+  const upstream = edges
+    .filter((edge) => edge.targetId === noteId)
+    .map((edge) => edge.sourceId)
+  let hasChatUpstream = false
+  while (upstream.length > 0) {
+    const id = upstream.pop() as string
+    if (upstreamSeen.has(id)) continue
+    upstreamSeen.add(id)
+    if (typeById.get(id) === 'chat') {
+      hasChatUpstream = true
+      break
+    }
+    for (const edge of edges) {
+      if (edge.targetId === id) upstream.push(edge.sourceId)
+    }
+  }
+  if (!hasChatUpstream) return false
+
+  const downstreamSeen = new Set<string>([noteId])
+  const downstream = edges
+    .filter((edge) => edge.sourceId === noteId)
+    .map((edge) => edge.targetId)
+  while (downstream.length > 0) {
+    const id = downstream.pop() as string
+    if (downstreamSeen.has(id)) continue
+    downstreamSeen.add(id)
+    if (typeById.get(id) === 'chat') return true
+    for (const edge of edges) {
+      if (edge.sourceId === id) downstream.push(edge.targetId)
+    }
+  }
+  return false
+}
+
 /** 搜索跳转的缩放策略：keep 保持当前缩放、reset 至少恢复到 100%、fit 适配视口 */
 export type FocusZoomMode = 'keep' | 'reset' | 'fit'
 
@@ -402,6 +442,8 @@ interface GraphState {
   resetCanvas: () => void
   /** 单选：清空其它选中并设为主选中 */
   setSelected: (id: string | null) => void
+  /** 框选：直接替换多选集合，最后一张作为主选中 */
+  setSelectedNodes: (ids: string[]) => void
   /** Ctrl 多选切换：已选中则取消，否则追加并成为主选中 */
   toggleSelected: (id: string) => void
   /** 清空全部选中 */
@@ -932,6 +974,10 @@ export const useGraphStore = create<GraphState>()((set, get) => {
     },
 
     setSelected: (id) => set({ selectedNodeId: id, selectedNodeIds: id ? [id] : [] }),
+
+    /** 框选：保持传入顺序，最后一张作为主选中 */
+    setSelectedNodes: (ids) =>
+      set({ selectedNodeIds: ids, selectedNodeId: ids[ids.length - 1] ?? null }),
 
     toggleSelected: (id) =>
       set((state) => {
@@ -1637,6 +1683,25 @@ export const useGraphStore = create<GraphState>()((set, get) => {
             return { ...item, data: { node: { ...node, parentId: sourceId } } }
           }),
         }))
+        // 连接状态更新后：被串联在对话卡片之间的附件卡片自动勾选进入上下文
+        const state = get()
+        const nodeDtos = state.nodes.map((item) => item.data.node)
+        const affectedNoteIds = [sourceId, targetId].filter(
+          (id) => nodeDtos.find((node) => node.id === id)?.nodeType === 'note',
+        )
+        for (const noteId of affectedNoteIds) {
+          const note = nodeDtos.find((node) => node.id === noteId)
+          if (!note || note.noteInContext) continue
+          if (!isNoteBetweenChats(nodeDtos, state.edges, noteId)) continue
+          patchNode(noteId, (current) => ({ ...current, noteInContext: true }))
+          try {
+            const updated = await api.patchNode(noteId, { noteInContext: true })
+            patchNode(noteId, (current) => ({ ...current, ...updated }))
+          } catch (err) {
+            console.warn('自动勾选附件卡片进入上下文失败', err)
+            patchNode(noteId, (current) => ({ ...current, noteInContext: false }))
+          }
+        }
         get().showToast('连接已改变：下次提问会使用新的上下文顺序，可能造成上下文污染')
       } catch (err) {
         dropLastUndo(projectId)

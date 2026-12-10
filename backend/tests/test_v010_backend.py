@@ -16,7 +16,7 @@ SETTING_DEFAULTS = {
     "autosaveMinutes": 5,
     "undoSteps": 10,
     "themeHue": 173,
-    "edgeWidth": 1.5,
+    "edgeWidth": 2.0,
     "edgeColor": "#454549",
     "themeMode": "system",
     "timeFormat": "24h",

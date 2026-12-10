@@ -608,11 +608,11 @@ function NoteNodeInner({ data, dragging }: NodeProps<NoteFlowNode>) {
         </div>
       </div>
 
-      {/* 串联提示：进入上下文时明确告知，并按提问附件的规则给出 PDF / 模型能力警告 */}
-      {(entersContext || isLinkedInContext) && (
-        <p className="mt-1 shrink-0 pl-[26px] text-[10px] leading-snug text-muted">
-          {entersContext ? '卡片内容已经进入上下文' : '附件内容不进入上下文'}
-        </p>
+      {/* 上下文提示：仅在未进入上下文的串联附件显示，位于卡片右上方并右对齐卡片右侧 */}
+      {isLinkedInContext && !entersContext && (
+        <span className="pointer-events-none absolute bottom-full right-0 mb-1 select-none whitespace-nowrap text-[10px] leading-snug text-accent-secondary">
+          卡片内容不进入上下文
+        </span>
       )}
       {entersContext && node.attachments.length > 0 && (
         <div className="mt-1 flex shrink-0 flex-wrap items-center gap-1.5 pl-[26px]">

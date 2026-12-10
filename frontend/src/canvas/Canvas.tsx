@@ -132,6 +132,23 @@ interface PanePointerState {
   timer: number | null
 }
 
+/** Ctrl + 左键框选会话：起点、基准选择与最近一次应用的命中签名 */
+interface MarqueeState {
+  pointerId: number
+  startX: number
+  startY: number
+  baseIds: string[]
+  signature: string
+}
+
+/** 框选矩形：相对画布容器的屏幕坐标 */
+interface MarqueeRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
 /** 连接拖拽会话：起点节点与连接点、指针位置与当前吸附目标 */
 interface ConnectionDragSession {
   nodeId: string
@@ -306,6 +323,7 @@ function CanvasInner() {
     state.projects.find((item) => item.id === state.currentProjectId) ?? null,
   )
   const setSelected = useGraphStore((state) => state.setSelected)
+  const setSelectedNodes = useGraphStore((state) => state.setSelectedNodes)
   const toggleSelected = useGraphStore((state) => state.toggleSelected)
   const clearSelection = useGraphStore((state) => state.clearSelection)
   const deleteSelected = useGraphStore((state) => state.deleteSelected)
@@ -320,7 +338,7 @@ function CanvasInner() {
   const updatePreferences = useGraphStore((state) => state.updatePreferences)
   const dotColor = useDotColor()
 
-  const { fitView, setViewport, getViewport, screenToFlowPosition, setCenter, getNode } =
+  const { fitView, setViewport, getViewport, getNodes, screenToFlowPosition, setCenter, getNode } =
     useReactFlow()
   const fittedProjectRef = useRef<string | null>(null)
   const viewportTimerRef = useRef<number | null>(null)
@@ -363,6 +381,10 @@ function CanvasInner() {
     )
   /** 空白处指针状态：按下坐标、延迟计时与是否已进入平移 */
   const pointerRef = useRef<PanePointerState | null>(null)
+  /** Ctrl + 左键框选会话 */
+  const marqueeRef = useRef<MarqueeState | null>(null)
+  /** 框选矩形覆盖层；为 null 时不渲染 */
+  const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null)
   /** 平移开始时的视口，位移按屏幕像素累加 */
   const panStartViewportRef = useRef<{ x: number; y: number; zoom: number } | null>(null)
   /** 平移结束后抑制随后的空白点击，避免误清空选择 */
@@ -1219,6 +1241,121 @@ function CanvasInner() {
     [getViewport],
   )
 
+  // Ctrl + 左键框选：把屏幕矩形换算为画布坐标，返回与矩形相交的对话 / 附件卡片
+  const marqueeHitIds = useCallback(
+    (startX: number, startY: number, endX: number, endY: number) => {
+      const topLeft = screenToFlowPosition({
+        x: Math.min(startX, endX),
+        y: Math.min(startY, endY),
+      })
+      const bottomRight = screenToFlowPosition({
+        x: Math.max(startX, endX),
+        y: Math.max(startY, endY),
+      })
+      const box = {
+        left: Math.min(topLeft.x, bottomRight.x),
+        right: Math.max(topLeft.x, bottomRight.x),
+        top: Math.min(topLeft.y, bottomRight.y),
+        bottom: Math.max(topLeft.y, bottomRight.y),
+      }
+      return getNodes()
+        .filter((node) => node.type === 'card' || node.type === 'note')
+        .filter((node) => {
+          const width = node.measured?.width ?? node.width ?? 0
+          const height = node.measured?.height ?? node.height ?? 0
+          return (
+            node.position.x < box.right &&
+            node.position.x + width > box.left &&
+            node.position.y < box.bottom &&
+            node.position.y + height > box.top
+          )
+        })
+        .map((node) => node.id)
+    },
+    [getNodes, screenToFlowPosition],
+  )
+
+  /** 更新框选覆盖层（相对画布容器的屏幕坐标） */
+  const updateMarqueeRect = useCallback((currentX: number, currentY: number) => {
+    const state = marqueeRef.current
+    const element = containerRef.current
+    if (!state || !element) return
+    const bounds = element.getBoundingClientRect()
+    setMarqueeRect({
+      left: Math.min(state.startX, currentX) - bounds.left,
+      top: Math.min(state.startY, currentY) - bounds.top,
+      width: Math.abs(currentX - state.startX),
+      height: Math.abs(currentY - state.startY),
+    })
+  }, [])
+
+  /** 拖动过程中实时框选：在按下时的基准选择上追加命中卡片 */
+  const applyMarqueeSelection = useCallback(
+    (currentX: number, currentY: number) => {
+      const state = marqueeRef.current
+      if (!state) return
+      const moved = Math.hypot(currentX - state.startX, currentY - state.startY)
+      if (moved <= preferences.dragDriftDistance) return
+      const hits = marqueeHitIds(state.startX, state.startY, currentX, currentY)
+      const baseSet = new Set(state.baseIds)
+      const ids = [...state.baseIds, ...hits.filter((id) => !baseSet.has(id))]
+      const signature = ids.join('|')
+      if (signature === state.signature) return
+      state.signature = signature
+      setSelectedNodes(ids)
+    },
+    [marqueeHitIds, preferences.dragDriftDistance, setSelectedNodes],
+  )
+
+  /** 开始 Ctrl + 左键框选 */
+  const startMarquee = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const element = containerRef.current
+      if (!element) return
+      try {
+        element.setPointerCapture(event.pointerId)
+      } catch {
+        return
+      }
+      marqueeRef.current = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        baseIds: [...selectedNodeIds],
+        signature: '',
+      }
+      suppressPaneClickRef.current = true
+      lastClickRef.current = null
+      setCardMenu(null)
+      updateMarqueeRect(event.clientX, event.clientY)
+    },
+    [selectedNodeIds, updateMarqueeRect],
+  )
+
+  /** 结束框选：位移过小视为 Ctrl + 空白单击，否则收敛为最终交集选择 */
+  const finishMarquee = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const state = marqueeRef.current
+      if (!state || event.pointerId !== state.pointerId) return false
+      const moved = Math.hypot(event.clientX - state.startX, event.clientY - state.startY)
+      if (moved <= preferences.dragDriftDistance) {
+        setSelectedNodes([])
+      } else {
+        const hits = marqueeHitIds(state.startX, state.startY, event.clientX, event.clientY)
+        const baseSet = new Set(state.baseIds)
+        setSelectedNodes([...state.baseIds, ...hits.filter((id) => !baseSet.has(id))])
+      }
+      marqueeRef.current = null
+      const element = containerRef.current
+      if (element?.hasPointerCapture(state.pointerId)) {
+        element.releasePointerCapture(state.pointerId)
+      }
+      setMarqueeRect(null)
+      return true
+    },
+    [marqueeHitIds, preferences.dragDriftDistance, setSelectedNodes],
+  )
+
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       // 新的按压立即终止上一次平移惯性
@@ -1228,6 +1365,13 @@ function CanvasInner() {
       // 只在真正的画布空白处启动指针判定；点到卡片/输入框时清除未完成的双击记录
       if (!(event.target as HTMLElement).classList.contains('react-flow__pane')) {
         lastClickRef.current = null
+        return
+      }
+
+      // Ctrl / Cmd + 左键拖动：框选卡片，不进入平移或双击判定
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault()
+        startMarquee(event)
         return
       }
 
@@ -1262,11 +1406,18 @@ function CanvasInner() {
 
       pointerRef.current = state
     },
-    [preferences.dragDriftDelayMs, preferences.dragDriftDistance, spacePressed, startPan, stopInertia],
+    [preferences.dragDriftDelayMs, preferences.dragDriftDistance, spacePressed, startMarquee, startPan, stopInertia],
   )
 
   const handlePointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (marqueeRef.current) {
+        if (event.pointerId !== marqueeRef.current.pointerId) return
+        updateMarqueeRect(event.clientX, event.clientY)
+        applyMarqueeSelection(event.clientX, event.clientY)
+        return
+      }
+
       const state = pointerRef.current
       if (!state || event.pointerId !== state.pointerId) return
 
@@ -1305,11 +1456,12 @@ function CanvasInner() {
       )
       void setViewport({ x: target.x, y: target.y, zoom: start.zoom }, { duration: 0 })
     },
-    [preferences.dragDriftDistance, setViewport, snapPan, startPan],
+    [preferences.dragDriftDistance, setViewport, snapPan, startPan, updateMarqueeRect, applyMarqueeSelection],
   )
 
   const handlePointerEnd = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (finishMarquee(event)) return
       const state = pointerRef.current
       if (!state || event.pointerId !== state.pointerId) return
       if (state.timer !== null) window.clearTimeout(state.timer)
@@ -1353,6 +1505,7 @@ function CanvasInner() {
       preferences.doubleClickMs,
       preferences.dragDriftDistance,
       screenToFlowPosition,
+      finishMarquee,
       startInertia,
     ],
   )
@@ -2431,6 +2584,20 @@ function CanvasInner() {
           <ZoomPanel />
         </Panel>
       </ReactFlow>
+
+      {/* Ctrl + 左键框选：屏幕坐标覆盖层，松手后按交集选中卡片 */}
+      {marqueeRect && (
+        <div
+          className="pointer-events-none absolute border border-accent bg-accent/15"
+          style={{
+            left: marqueeRect.left,
+            top: marqueeRect.top,
+            width: marqueeRect.width,
+            height: marqueeRect.height,
+            zIndex: 2000,
+          }}
+        />
+      )}
 
       {/* 画布右键菜单：卡片操作 + 所有位置都有的「自动整理」 */}
       {cardMenu && (cardMenu.nodeId === null || menuNode) && (

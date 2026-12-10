@@ -1,6 +1,6 @@
 # Tree Thinking — Branching Chat Canvas
 
-> Current version: **0.4.1** | [中文说明](readme.md)
+> Current version: **0.4.2** | [中文说明](readme.md)
 >
 > **WIP**: this project is still under active development; features and UI may change at any time and do not represent final quality.
 >
@@ -12,11 +12,11 @@ Turn linear chat into an endlessly expanding tree of thought: every Q&A pair is 
 
 - **A conversation that becomes a map**: each card holds exactly one question and one answer, then offers several next directions. Pick one to continue in the current context, or start a branch of your own. Branches never overwrite each other, so comparing ideas stays easy.
 - **Connect any cards freely**: every card has two solid connection dots at the top-left and top-right, and either end can be dragged onto another card with magnetic snapping. A pair of cards keeps only one connection, and dragging the pair again disconnects it; context-bearing links show a small midpoint arrow for direction. Releasing a drag on empty canvas can do nothing or open the new-card menu, depending on Settings. A canvas may contain multiple start cards, and each card inherits the context of all its upstream ancestors.
-- **Attachment cards live on the canvas**: double-click empty space or right-click “New” to pick a card type, or simply paste to create an attachment card — blank, text, image, video, audio, or file. A blank card turns into the matching type after you choose a file inside the card. Media previews in proportion and plays inline, and images open in a large overlay. Attachments can be chained with any card like chat cards; an attachment chained with chat cards offers “Card enters context” in its right-click menu, and once checked its content enters downstream answers with a clear on-card hint.
+- **Attachment cards live on the canvas**: double-click empty space or right-click “New” to pick a card type, or simply paste to create an attachment card — blank, text, image, video, audio, or file. A blank card turns into the matching type after you choose a file inside the card. Media previews in proportion and plays inline, and images open in a large overlay. Attachments can be chained with any card like chat cards; an attachment chained between chat cards is checked automatically as “Card enters context”, so its content enters downstream answers, and a card that does not enter the context shows a secondary-accent hint at its top-right.
 - **Ask with your material**: drop images, PDFs, text, video, or audio into the input. Attachments collapse when there are several, and each one opens in its original form; long PDFs warn about cost and context risk before you submit. Pasted files are stored locally by default and parsed only on submit; you can switch to parse-on-paste in Settings, with a cost warning.
 - **Thinking and web search stay inside the card**: reasoning is folded into the card and expands when needed; with web search on, answers list their sources at the bottom-left and open a source drawer from the card.
 - **Local or online, one codebase**: local mode is single-user with no login by default; server mode adds multi-account registration and keeps canvases, attachments, settings, and keys isolated per account.
-- **Daily work stays on the canvas**: drag, zoom, pin, multi-select, undo, autosave, and export/import all happen in place, and card layering follows the focus automatically. Every card can collapse to at most two title lines through the right-click menu.
+- **Daily work stays on the canvas**: drag, zoom, pin, multi-select (Ctrl-click or Ctrl-drag a selection box), undo, autosave, and export/import all happen in place, and card layering follows the focus automatically. Every card can collapse to at most two title lines through the right-click menu.
 - **Search is always at hand**: `Ctrl+F` searches card titles and bodies within the current canvas, while the search box at the top of the sidebar searches across every canvas; a single click aims the camera at the matched keyword and flashes a highlight in the card, and sidebar jumps also fit a suitable zoom. The in-canvas panel can be resized and remembers its size.
 
 See [docs/features_en.md](docs/features_en.md) for the complete feature and behavior reference.
@@ -169,6 +169,8 @@ See the [server deployment guide](server/deploy_en.md) for environment variables
 ## Build the Desktop Installer (MSI / Portable)
 
 Regular users do not need this section. It is only for rebuilding the Windows packages after code changes.
+
+For the full prerequisites, version syncing, portable-only builds, common download / lock-file issues, and artifact checks, see [Desktop Packaging in the server deployment guide](server/deploy_en.md#desktop-packaging).
 
 Prerequisites: `backend/.venv` exists, and npm dependencies are installed in `frontend/` and `desktop/`.
 
@@ -332,6 +334,16 @@ You may use, modify, and distribute the project, including commercially, provide
 ## Changelog
 
 Versioning: each conversation iteration bumps one minor version (0.1.x) unless a specific target version is requested.
+
+### 0.4.2 — 2026-12-10
+- Added: the desktop app (including the portable build) shows a frameless “Starting” splash as soon as it launches and closes it once the backend and main window are ready, so double-clicking never feels unresponsive.
+- Added: hold Ctrl (Cmd on macOS) and drag with the left button on empty canvas to draw a Windows-style selection box that live-selects every chat / attachment card intersecting it; the existing selection is kept and appended to, and Ctrl-click still adds or removes cards afterwards.
+- Added: after a connection update, an attachment card chained between chat cards (chat cards are reachable both upstream and downstream) automatically checks “Card enters context”; it can still be unchecked manually in the right-click menu.
+- Improved: the “Card content does not enter the context” hint now uses the secondary accent, moves to the card's top-right, and is right-aligned to the card edge; attachment cards that enter the context no longer show a hint.
+- Improved: the root question card's title and input placeholders are unified as “Please enter your question”.
+- Improved: the default connection width is raised from 1.5 to 2.0.
+- Docs: the deployment guide now contains complete Windows desktop packaging instructions (prerequisites, version syncing, portable / MSI builds, artifact checks, and troubleshooting), and the README build section links to it.
+- Version: bumped to 0.4.2.
 
 ### 0.4.1 — 2026-12-08
 - Added: every card has two solid connection dots at the top-left and top-right; either end can start a drag with whole-card magnetic snapping. A pair of cards is treated as one connection regardless of drag direction, and dragging it again disconnects it.

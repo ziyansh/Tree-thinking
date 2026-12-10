@@ -24,6 +24,7 @@ const IS_PACKAGED = app.isPackaged && !process.defaultApp;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 let mainWindow = null;
+let splashWindow = null;
 let backendProcess = null;
 let backendPort = 0;
 let shutdownToken = '';
@@ -278,6 +279,78 @@ async function waitForHealth(port, timeoutMs = 30000) {
 
 /* ------------------------------ 窗口 ------------------------------ */
 
+/** 启动加载窗：无边框、置顶，先于后端与主窗口显示。 */
+const SPLASH_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #08090c; color: #e6e8eb;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    user-select: none; -webkit-app-region: drag;
+  }
+  .logo { font-size: 20px; font-weight: 600; color: #5eead4; }
+  .subtitle { margin-top: 6px; font-size: 12px; color: #8b9099; }
+  .spinner {
+    width: 26px; height: 26px; margin-top: 22px;
+    border: 2px solid rgba(94, 234, 212, 0.2);
+    border-top-color: #5eead4;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  .status { margin-top: 14px; font-size: 13px; color: #c7cbd1; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="logo">Tree Thinking</div>
+  <div class="subtitle">树状对话画布</div>
+  <div class="spinner"></div>
+  <div class="status">正在启动，请稍候…</div>
+</body>
+</html>`;
+
+/** 创建并立即显示启动加载窗。 */
+function createSplashWindow() {
+  splashWindow = new BrowserWindow({
+    width: 360,
+    height: 240,
+    center: true,
+    frame: false,
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    closable: false,
+    alwaysOnTop: true,
+    show: true,
+    backgroundColor: '#08090c',
+    title: 'Tree Thinking',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  splashWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(SPLASH_HTML)}`);
+  splashWindow.on('closed', () => {
+    splashWindow = null;
+  });
+}
+
+/** 主窗口就绪或启动失败时关闭加载窗。 */
+function closeSplashWindow() {
+  if (!splashWindow) return;
+  splashWindow.destroy();
+  splashWindow = null;
+}
+
 /** 创建主窗口并绑定导航/外链/下载/崩溃处理。 */
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -299,6 +372,8 @@ function createWindow() {
   });
 
   mainWindow.once('ready-to-show', () => {
+    // 主界面已经可以显示，先关闭加载窗再显示主窗口
+    closeSplashWindow();
     if (mainWindow) mainWindow.show();
   });
 
@@ -525,12 +600,16 @@ function onBeforeQuit(event) {
 
 /* ------------------------------ 启动 ------------------------------ */
 
-/** 应用入口：初始化日志、启动后端、等待健康检查、创建窗口。 */
+/** 应用入口：先显示加载窗，再初始化日志、启动后端、等待健康检查、创建窗口。 */
 async function start() {
+  // 先让用户看到「正在启动」，再开始初始化与拉起后端
+  createSplashWindow();
+
   try {
     initLogging();
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
+    closeSplashWindow();
     dialog.showErrorBox('数据目录不可用', message);
     app.exit(1);
     return;
@@ -548,6 +627,7 @@ async function start() {
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
     appendAppLog(`启动失败：${message}`);
+    closeSplashWindow();
     dialog.showErrorBox(
       'Tree Thinking 启动失败',
       `${message}\n\n日志目录：${path.join(dataDir, 'logs')}\n\n最近输出：\n${backendRecent || '(无)'}`,

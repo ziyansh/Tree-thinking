@@ -598,7 +598,7 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
                 node.question
               )
             ) : (
-              <span className="text-muted">请输入你的元问题</span>
+              <span className="text-muted">请输入你的问题</span>
             )}
           </h3>
         </div>
@@ -684,7 +684,7 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
                 node.question
               )
             ) : (
-              <span className="text-muted">请输入你的元问题</span>
+              <span className="text-muted">请输入你的问题</span>
             )}
           </h3>
         )}
@@ -810,7 +810,7 @@ function CardNodeInner({ data, dragging }: NodeProps<CardFlowNode>) {
                 void handleSubmit()
               }
             }}
-            placeholder="输入你的元问题，Enter 提交，Shift+Enter 换行"
+            placeholder="请输入你的问题"
             className="selectable-text min-h-0 w-full flex-1 resize-none rounded-lg border border-subtle bg-elevated p-2 leading-[1.65] text-body outline-none transition-colors duration-150 placeholder:text-muted focus:border-accent"
             style={{ fontSize: 'var(--card-font-size)' }}
           />

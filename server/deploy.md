@@ -2,7 +2,7 @@
 
 本文说明如何把「树状对话画布」部署到一台 Linux 服务器，供多人在线使用。文中以 Ubuntu 22.04 / Debian 12 为例，示例路径假定仓库位于 `/opt/tree-thinking`、服务运行用户为 `tree`、域名为 `tree.example.com`，请按实际情况替换。
 
-> 本文件位于仓库的 `server/` 目录，只描述服务器部署；运行时代码仍在 `backend/` 与 `frontend/`（server 独有代码分别在 `backend/app/server/` 与 `frontend/src/server/`）。systemd 与 Nginx 模板分别见 `systemd/tree-thinking.service` 与 `nginx/tree-thinking.conf`。
+> 本文件位于仓库的 `server/` 目录，主要描述服务器部署，并在第 11 节说明 Windows 桌面端（MSI / 便携版）的打包步骤；运行时代码仍在 `backend/` 与 `frontend/`（server 独有代码分别在 `backend/app/server/` 与 `frontend/src/server/`）。systemd 与 Nginx 模板分别见 `systemd/tree-thinking.service` 与 `nginx/tree-thinking.conf`。
 
 ## 1. 部署形态：本地与服务器
 
@@ -313,3 +313,175 @@ sudo systemctl restart tree-thinking
 **更换 AUTH_SECRET 后模型调用提示 Key 无效或需要重新填写**
 
 - `AUTH_SECRET` 同时用于加密保存的模型 API Key；更换后旧密文无法解密，请在页面「设置」中重新填写 API Key。
+
+<a id="desktop-packaging"></a>
+## 11. 桌面端打包（Windows MSI / 便携版）
+
+本节与服务器部署无关，只用于在 Windows 开发机上重新生成桌面安装包。普通用户不需要阅读，直接下载现成安装包即可。
+
+### 11.1 产物
+
+| 路径 | 说明 |
+| --- | --- |
+| `frontend/dist/` | 前端静态文件，打包时会复制到 `resources/frontend/dist` |
+| `backend/dist/tree-thinking-backend/tree-thinking-backend.exe` | Python sidecar（onedir），旁边的 `_internal/` 必须一起打包 |
+| `desktop/release/win-unpacked/` | Electron 解包目录，仅作中间产物，不要直接分发 |
+| `desktop/release/TreeThinking-<版本>-x64.msi` | MSI 安装版 |
+| `desktop/release/TreeThinking-<版本>-x64-portable.exe` | 便携版，双击即用 |
+| `desktop/release/SHA256SUMS.txt` | 检查脚本生成的 SHA256 清单 |
+
+架构固定为 Windows x64。
+
+### 11.2 前置条件
+
+- Windows 10/11 x64。
+- Python 3.10+ 64 位（PyInstaller 产物架构与 Python 一致）。
+- Node.js 20.19+，随附 npm。
+- PowerShell 5.1+。
+- 首次构建需要网络下载 Electron、NSIS / winCodeSign；构建 MSI 时还要下载 WiX 4。
+
+在仓库根目录准备后端隔离环境：
+
+```powershell
+py -3.10 -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt
+```
+
+`requirements-build.txt` 只包含 PyInstaller 等构建依赖；`scripts\build-backend.ps1` 会在缺少 PyInstaller 时自动安装。
+
+安装前端与桌面端依赖：
+
+```powershell
+cd frontend
+npm install
+cd ..\desktop
+npm install
+cd ..
+```
+
+PowerShell 默认禁止执行本地脚本时，可只对当前窗口放开：
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+```
+
+### 11.3 同步版本号
+
+桌面产物文件名取 `desktop/package.json` 的 `version`，前后端版本号也要保持一致。下面以 0.4.3 为例，实际请替换为本次要发布的版本号：
+
+```powershell
+cd frontend
+npm version 0.4.3 --no-git-tag-version
+cd ..\desktop
+npm version 0.4.3 --no-git-tag-version
+cd ..
+```
+
+该命令会同时更新 `package.json` 与 `package-lock.json` 中的根版本号，不会创建 Git 提交或标签。随后手动更新 `readme.md` / `readme_en.md` 顶部的当前版本与 changelog。
+
+### 11.4 一键构建（MSI + 便携版）
+
+```powershell
+.\scripts\build-desktop.ps1
+```
+
+脚本按顺序执行：
+
+1. `frontend` → `npm run build`；
+2. `backend` → PyInstaller，生成 `backend/dist/tree-thinking-backend`；
+3. `desktop` → `npm run dist`，即 `electron-builder --win msi portable --publish never`。
+
+已有的前端或后端产物可以跳过：
+
+```powershell
+.\scripts\build-desktop.ps1 -SkipFrontend
+.\scripts\build-desktop.ps1 -SkipBackend
+```
+
+### 11.5 只构建便携版（覆盖旧文件）
+
+只想更新便携版时，先确认前端与后端产物已是最新：
+
+```powershell
+cd frontend
+npm run build
+cd ..
+.\scripts\build-backend.ps1
+cd desktop
+npx electron-builder --win portable --publish never
+cd ..
+```
+
+产物为 `desktop\release\TreeThinking-<版本>-x64-portable.exe`，同名文件会被覆盖。
+
+注意事项：
+
+- 先完全退出正在运行的 Tree Thinking，否则 exe 被占用会导致写入失败。
+- 若解包目录残留导致异常，可删除 `desktop\release\win-unpacked` 后重试；它只是构建中间产物。
+- 仅打便携版不需要 WiX，但仍会用到 NSIS 与 winCodeSign，首次构建需要联网下载。
+
+### 11.6 只构建 MSI
+
+```powershell
+cd desktop
+npx electron-builder --win msi --publish never
+```
+
+MSI 首次构建会下载 WiX 4，耗时与网络相关。`npm run dist` 会同时生成 MSI 与便携版。
+
+### 11.7 构建后检查与 SHA256
+
+```powershell
+.\scripts\check-desktop-release.ps1
+```
+
+脚本会检查 `desktop\release\win-unpacked\resources`：
+
+- 不允许出现 `.env`、`app.db`；
+- 不允许出现 `uploads/`、`tests/`、`.venv/`、`node_modules/`；
+- 必须存在后端 sidecar 与前端 `index.html`；
+- 为当前版本的 MSI / 便携版生成 `SHA256SUMS.txt`（只构建了便携版时，清单中只有便携版）。
+
+### 11.8 常见问题
+
+**electron-builder 下载超时或证书错误**
+
+首次构建会下载 Electron、NSIS、winCodeSign、WiX 等依赖，需要能访问 GitHub 与 Electron 发布地址。国内网络可改用镜像：
+
+```powershell
+$env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
+$env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
+```
+
+Node.js 报 `unable to verify the first certificate`（常见于代理 / 抓包环境）时，可让 Node 使用 Windows 系统证书（需要 Node.js 22.15+ / 24+；更早版本请先升级 Node，或把代理根证书导入系统信任区，不建议关闭 TLS 校验）：
+
+```powershell
+$env:NODE_OPTIONS = "--use-system-ca"
+```
+
+**打包长时间停在 `downloaded` / `packaging`，没有进度**
+
+通常是上次中断留下的 electron-builder 锁文件。先确认没有残留的 `node.exe` 在跑 electron-builder，然后删除临时锁文件并重试：
+
+```powershell
+Get-ChildItem $env:TEMP -Filter "eb-dl-*.lock*" | Remove-Item -Force -Recurse
+Remove-Item "$env:TEMP\.electron-builder-toolset.lock" -Force -ErrorAction SilentlyContinue
+```
+
+**`TreeThinking-...-portable.exe` 无法写入 / Access denied**
+
+应用仍在运行，或 `desktop\release\win-unpacked` 中有进程占用。退出应用、关闭资源管理器预览后重试；必要时删除 `desktop\release\win-unpacked`。
+
+**便携版数据保存在哪里**
+
+优先 `<exe 所在目录>\data`；该目录不可写时回落到 `%APPDATA%\TreeThinking`。删除 exe 不会自动删除数据。
+
+**Windows 提示未知发布者**
+
+当前构建未做代码签名，SmartScreen 会提示；这不会影响运行，正式分发前建议进行签名。
+
+**打包后看不到启动加载窗**
+
+加载窗由 `desktop/main.cjs` 内联生成，不需要额外资源；如果仍是旧界面，确认 `desktop/main.cjs` 已更新并重新执行打包，而不是只替换了 `frontend/dist`。

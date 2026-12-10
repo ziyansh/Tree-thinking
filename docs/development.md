@@ -19,7 +19,7 @@
 | DAG 边 | 通用连接 `NodeEdge`：`source_id -> target_id`，允许任意 chat / note 组合；同一对卡片只保留一条，连接关系与上下文的唯一权威 |
 | 主父节点 | `ConversationNode.parent_id` 缓存：只记录 chat → chat 的最早入边 source；建议、ghost、旧布局仍读取它，但不再代表全部连接 |
 | 祖先上下文 | 当前卡片沿入边反向可达的全部 chat 节点，按 `created_at + id` 稳定拓扑排序；勾选进入上下文的附件卡片作为独立 user 消息插入，其余附件只参与遍历 |
-| 卡片进入上下文 | 附件卡片的 `note_in_context` 开关：勾选且位于祖先链路时，卡片正文或附件按提问附件规则进入模型上下文 |
+| 卡片进入上下文 | 附件卡片的 `note_in_context` 开关：勾选且位于祖先链路时，卡片正文或附件按提问附件规则进入模型上下文；连接更新后位于对话卡片之间的附件会自动勾选 |
 | 附件卡片类型 | `note_kind`：blank / text / image / video / audio / file；文字卡片用 `answer` 存正文，附件卡片在 `attachments` 存一条附件元数据 |
 | 延迟解析 | `parse=False` 上传只保存本地文件；提交提问时由 `ensure_parsed_for_nodes()` 按需调用 Files API，解析结果写入 `fileId` 缓存 |
 | 链接附件 | 桌面端只保存原始文件绝对路径（`localPath`），不复制文件本体；服务器模式禁用 |
@@ -167,10 +167,10 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 - **重新上传**：非文字附件卡片右键「重新上传」时，`Canvas.tsx` 向 window 分发 `tt:note-reupload`（detail 为 `{ nodeId }`）；`NoteNode` 监听并判断节点 id 后点击隐藏的文件输入框，复用选择文件的上传与 PATCH 流程替换附件，`noteKind` 随新文件类型变化。
 - **纯文本文件导入**：选择文件、重新上传与双击换文件共用 `handleChooseFile()`；文件命中 `lib/plainText.ts` 的纯文本白名单（与后端 `TEXT_EXTENSIONS` 一致）时不再上传，改为 `PATCH /api/nodes/{id}` 写入 `noteKind=text`、正文、标题与 `noteMarkdown`（`.md` / `.markdown` 自动开启），并清空旧附件。画布粘贴走 `createNoteFromPaste()`，由 `NoteCreate` 的 `title` / `noteMarkdown` 字段一次创建。
 - **Markdown 渲染**：节点新增 `note_markdown`（默认 false），由右键菜单「使用MarkDown格式」切换并持久化。开启后文字附件卡片的只读正文使用 react-markdown + remark-gfm + remark-math + rehype-katex 渲染，支持 LaTeX 公式；双击编辑仍显示原始文本，搜索高亮复用 `remarkSearchFlash`。
-- **进入上下文**：节点新增 `note_in_context`（默认 false），由右键菜单「卡片进入上下文」切换并持久化，只在附件卡片与对话卡片存在连接时显示。回答 / 续写时，位于祖先链路上且开关为 true 的附件卡片会插入一条 user 消息；媒体与 PDF 附件先由 `ensure_parsed_for_nodes()` 按当前服务商解析，再交给 `build_message_parts()` 注入内容块，不支持的附件按既有规则跳过。
+- **进入上下文**：节点新增 `note_in_context`（默认 false），由右键菜单「卡片进入上下文」切换并持久化，只在附件卡片与对话卡片存在连接时显示。`graphStore.createEdge()` 在连接创建成功后调用 `isNoteBetweenChats()`：附件卡片上游与下游都能沿连接方向到达对话卡片时，自动 PATCH 打开 `note_inContext`（仍可手动取消，自动勾选随该次连接的撤销一起回退）。回答 / 续写时，位于祖先链路上且开关为 true 的附件卡片会插入一条 user 消息；媒体与 PDF 附件先由 `ensure_parsed_for_nodes()` 按当前服务商解析，再交给 `build_message_parts()` 注入内容块，不支持的附件按既有规则跳过。
 - **画布粘贴**：`Canvas.tsx` 的 window `paste` 监听先判断 `event.target.closest('input, textarea, [contenteditable="true"]')`，输入框内直接返回，交给 `usePasteAttachments()`；画布空白处粘贴文件时，纯文本文件经 `lib/plainText.ts` 的 `readPlainTextFile()` 直接读取内容创建 text 卡片（`.md` / `.markdown` 自动带 `noteMarkdown`），其余文件以 `parse: false` 上传附件，再按 `attachment.kind` 映射 `noteKind` 创建卡片；纯文本剪贴板内容创建 text 附件卡片。多文件按 `NOTE_DEFAULT_WIDTH + 40` 横向错开。
 - **渲染**：`NoteNode` 读取 `node.noteKind`：blank 显示「选择文件」；text 可编辑；image 使用 `<img>` + portal 大图浮层（单击延迟到双击间隔后预览，双击改为选择新图片）；video / audio 使用原生控件（视频双击阻止原生全屏）；file 显示文件名、大小、下载与打开。非文字卡片的内容区统一监听双击，按钮 / 链接 / 输入框内的双击保持原行为；双击复用隐藏文件输入框与「重新上传」同一套上传流程。媒体区域无边框、`object-contain` 自适应，卡片尺寸仍可手动缩放。
-- **上下文提示**：附件卡片存在出边且勾选「卡片进入上下文」时，卡片标题下显示「卡片内容已经进入上下文」，并按提问附件的同一套规则显示 PDF 页数警告与火山方舟模型能力警告；未勾选但被串联（同时有入边与出边）时显示「附件内容不进入上下文」。判断只读取 `edges` 与 `note_in_context`，真正是否进入上下文由回答时的祖先链路决定。
+- **上下文提示**：附件卡片已进入上下文（勾选且存在出边）时不显示提示，只按提问附件的同一套规则显示 PDF 页数警告与火山方舟模型能力警告；未进入上下文但被串联（同时有入边与出边）时，在卡片右上方右对齐显示「卡片内容不进入上下文」，使用次强调色（`text-accent-secondary`）。判断只读取 `edges` 与 `note_in_context`，真正是否进入上下文由回答时的祖先链路决定。
 - **命名约定**：附件卡片是类型 `note`；界面与文档统一命名为「附件-xx卡片」（如「附件-文字卡片」「附件-视频卡片」），`noteKind` 取小写名称；右键「新建」菜单里的「笔记卡片」就是 text 类型的附件卡片。内部字段保持不变，避免数据库迁移。
 
 ## 自动整理（DAG 分层布局）
@@ -220,6 +220,7 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 | `Space` + 左键拖动 | 平移画布（任意位置，包括卡片文字和未聚焦输入框） |
 | 鼠标中键拖动 | 平移画布 |
 | 滚轮 | 指针位于卡片正文、思考过程、附件正文等 `.nowheel` 区域时滚动该区域内容，其余区域缩放画布；按住 Space 时滚轮一律缩放画布。仅当「设置 → 画布 → 指针 → 触摸板逻辑」选择「触摸板（实验性）」时启用触控板手势：双指滑动平移画布、双指捏合缩放画布（指针位于可滚动区域时保留原生滚动，捏合始终缩放）；按住 Space 时双指滑动一律平移画布，捏合与鼠标滚轮仍缩放。一次连续手势内判定固定，指针经过卡片或猜你想问不会切换行为；平移与缩放按帧插值，中途变向立即跟随；松手后是否滑行遵循「设置 → 显示 → 画布拖动惯性」；横向滑动不会触发浏览器前进 / 后退手势。默认「鼠标」模式保持标准滚轮行为 |
+| `Ctrl/Cmd + 左键拖动空白处` | 框选画布：实时选中与矩形相交的对话 / 附件卡片，已有选择保留并追加；位移不超过漂移距离时视为空白单击并清空选择 |
 | `Esc` | 按 LIFO 顺序关闭最后打开的浮层 / 抽屉 |
 | `Tab`（仅附件正文编辑中） | 插入 4 个空格 |
 | `Delete` | 删除当前选中的卡片（含起始卡片） |
@@ -309,13 +310,13 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 
 ### 进程链路
 
-1. Electron 主进程 `desktop/main.cjs` 启动；`app.setName('TreeThinking')` 使 `app.getPath('userData')` 指向 `%APPDATA%\TreeThinking`。
+1. Electron 主进程 `desktop/main.cjs` 启动；`app.setName('TreeThinking')` 使 `app.getPath('userData')` 指向 `%APPDATA%\TreeThinking`。`ready` 后立即显示无边框置顶的「正在启动」加载窗，再开始初始化数据目录与拉起后端。
 2. 主进程以子进程方式拉起后端：
    - 打包态：`resources/backend/tree-thinking-backend(.exe)`；
    - 开发态（在 `desktop/` 目录执行 `npm start`）：`backend/.venv` 中的 Python 执行 `python -m app.desktop`。
 3. 后端只监听 `127.0.0.1`，端口传 `0` 由系统分配；uvicorn 启动完成后把真实端口打印为 `TT_PORT=<port>`。
 4. 主进程从 sidecar 的 stdout / stderr 解析 `TT_PORT`（30 秒超时），再轮询 `GET /health`（间隔 500 ms、单次 2 秒超时、最长 30 秒）。
-5. 健康检查通过后创建窗口并加载 `http://127.0.0.1:<port>/`。
+5. 健康检查通过后创建主窗口并加载 `http://127.0.0.1:<port>/`；主窗口触发 `ready-to-show` 时关闭加载窗并显示主界面，启动失败时也会先关闭加载窗再弹出错误框。
 6. 桌面壳固定 `APP_MODE=local`、`SERVE_FRONTEND=1`，由后端同源托管 `frontend/dist`，页面与 `/api` 同源，不依赖 Vite 代理。
 
 ### 数据目录
@@ -362,12 +363,15 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 ### 窗口、外链与退出
 
 - 单实例：使用 `app.requestSingleInstanceLock()`；再次启动时恢复并聚焦已有窗口。
+- 启动加载窗：`createSplashWindow()` 在主进程 `ready` 后最先创建，360×240、无边框、置顶、不可缩放，HTML 内联在 `main.cjs`，不依赖前端产物；主窗口 `ready-to-show` 或启动失败时由 `closeSplashWindow()` 关闭。
 - 优雅退出：`before-quit` → `POST /api/desktop/shutdown`（令牌校验）→ 等待 3 秒 → `child.kill()` → 等待 2 秒 → Windows 下 `taskkill /PID <pid> /T /F` 兜底。
 - 外链：新窗口请求只放行 `http` / `https` / `mailto` 并交给系统浏览器，其它协议拒绝；页面内跳转只允许 `127.0.0.1:<后端端口>`，其它 `http` / `https` 也交给系统浏览器。
 - 导出 / 下载：`will-download` 统一弹出系统保存对话框，取消则中止，不静默写盘。
 - 菜单「File → Open Data Folder」直接打开当前数据目录。
 
 ### 构建与打包
+
+完整的前置条件、版本号同步、只打便携版、产物检查与常见下载 / 锁文件问题见[部署文档的桌面端打包章节](../server/deploy.md#desktop-packaging)。本节只列出日常命令。
 
 前置条件：已创建 `backend/.venv`，并已安装 `frontend/` 与 `desktop/` 的 npm 依赖。
 

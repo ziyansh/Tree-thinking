@@ -5,12 +5,13 @@
  * 职责：解析数据目录与日志、拉起后端并等待就绪、创建窗口、接管外链与下载、优雅退出。
  */
 
-const { app, BrowserWindow, Menu, dialog, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const updater = require('./updater.cjs');
 
 // 必须在 ready 前设置，决定 userData 目录为 %APPDATA%\TreeThinking
 app.setName('TreeThinking');
@@ -375,6 +376,10 @@ function createWindow() {
     // 主界面已经可以显示，先关闭加载窗再显示主窗口
     closeSplashWindow();
     if (mainWindow) mainWindow.show();
+    // 主窗口可见后再检查更新，避免弹窗盖住启动画面
+    updater.checkOnStartup().catch((error) => {
+      appendAppLog(`检查更新异常：${error.message}`);
+    });
   });
 
   // 新窗口请求：外链交给系统浏览器，其余一律拒绝
@@ -575,6 +580,15 @@ async function stopBackend() {
   backendProcess = null;
 }
 
+/** 自动更新前：停掉后端并解除 before-quit 拦截，允许进程退出以便替换文件。 */
+async function prepareForInstall() {
+  quitAfterStop = true;
+  if (!stoppingPromise) {
+    stoppingPromise = stopBackend();
+  }
+  await stoppingPromise;
+}
+
 /** 后端意外退出：提示用户并关闭应用。 */
 function handleBackendCrash(code, signal) {
   const message = `后端进程意外退出（code=${code}, signal=${signal}）`;
@@ -614,6 +628,16 @@ async function start() {
     app.exit(1);
     return;
   }
+
+  updater.init({
+    dataDir,
+    log: appendAppLog,
+    getMainWindow: () => mainWindow,
+    prepareForInstall,
+  });
+
+  ipcMain.handle('tt:app-version', () => app.getVersion());
+  ipcMain.handle('tt:update-check', () => updater.checkManually());
 
   try {
     const port = await startBackend();

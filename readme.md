@@ -1,6 +1,6 @@
 # 树状对话画布（Tree Thinking）
 
-> 当前版本：**0.4.2** ｜ [English README](readme_en.md)
+> 当前版本：**0.4.3** ｜ [English README](readme_en.md)
 >
 > **WIP**：本项目仍在开发中，功能与界面可能随时调整，不代表最终品质。
 >
@@ -33,6 +33,8 @@
 | --- | --- | --- | --- |
 | 安装版 `TreeThinking-<版本>-x64.msi` | 双击 MSI，按向导选择安装目录，默认按当前用户安装 | `%APPDATA%\TreeThinking` | 在 Windows「应用和功能」中卸载，默认保留用户数据 |
 | 便携版 `TreeThinking-<版本>-x64-portable.exe` | 免安装，双击即用 | 优先 `<exe 所在目录>\data`，不可写时回落 `%APPDATA%\TreeThinking` | 直接删除可执行文件，数据按上述位置手动清理 |
+
+便携版首次双击时会先弹出「正在准备运行环境」启动画面，把内置的应用包解压到 `%LOCALAPPDATA%\TreeThinking\portable`（每个版本一份，升级后自动清理旧版本）；之后每次双击直接启动，不再重复解压。
 
 首次启动后，打开左下角「设置」填写 API Key 并保存即可开始使用。
 
@@ -199,8 +201,11 @@ npm run dev
 
 ```powershell
 cd desktop
-npm run dist
+npm run dist        # MSI + 便携版
+npm run portable    # 只重打便携版（复用 release\win-unpacked）
 ```
+
+便携版不是 electron-builder 的 `portable` 目标，而是由 `scripts\build-portable.ps1` 用自定义 NSIS 外壳生成：内置 7z 应用包 + 启动画面，首次运行时解压到 `%LOCALAPPDATA%\TreeThinking\portable\app-<版本>-<包哈希>` 并在之后直接复用，所以双击后能立即出现加载画面。
 
 构建后检查并生成 SHA256：
 
@@ -332,6 +337,14 @@ Tree_thinking/
 你可以自由使用、修改与分发本项目（包括商用），但需要保留版权与许可声明，并在分发时附带 [NOTICE](NOTICE) 中的声明。Apache 2.0 只授予源代码许可，不授予「Tree-thinking」名称的商标许可；未经书面许可，不得用该名称暗示官方认可或关联。
 
 ## 更新日志（Changelog）
+
+### 0.4.3 — 2026-12-13
+- 优化：便携版启动大幅提速。原 electron-builder 便携包每次双击都要把 400MB 左右的应用解压到 `%TEMP%`，主进程开始执行前约 10 秒没有任何反馈；现改为自定义 NSIS 启动器：缓存未命中时立即弹出「正在准备运行环境」启动画面并解压到 `%LOCALAPPDATA%\TreeThinking\portable`，之后每次双击直接启动缓存中的应用（实测双击到主程序启动 0.3~0.9 秒，首次带画面的解压约 7 秒）。
+- 优化：便携版缓存目录按「版本 + 应用包 SHA256 前 8 位」命名，同版本重新打包也会自动重新解压；解压时顺带清理其它版本的缓存目录。
+- 变更：便携版改由 `scripts/build-portable.ps1` 生成（`csc` 编译启动画面 → `7za` 打包解包目录 → `makensis` 封装单文件），不再使用 electron-builder 的 `portable` 目标；`npm run dist` 仍然一次产出 MSI + 便携版，并新增 `npm run portable` 与 `npm run pack:dir`。
+- 新增：桌面端自动检查更新。启动后在后台请求 GitHub 最新 Release（24 小时节流、可在弹窗中选择跳过该版本，设置「通用」里也能手动检查）；发现新版本时弹窗确认：便携版用浏览器打开发布页，安装版进入升级动画，下载并校验 MSI 后自动安装并重启，用户数据不受影响。
+- 文档：README、开发文档与部署文档补充便携版启动器与自动更新的工作原理、缓存位置与新打包命令。
+- 版本：升级至 0.4.3。
 
 ### 0.4.2 — 2026-12-10
 - 新增：桌面端（含便携版）启动时先显示无边框的「正在启动」加载窗口，后端与主界面就绪后自动关闭，避免双击后长时间没有反馈。

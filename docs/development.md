@@ -388,7 +388,9 @@ backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 
 # 只做 Electron 打包（需已有 frontend/dist 与 backend/dist/tree-thinking-backend）
 cd desktop
-npm run dist
+npm run dist          # MSI + 便携版
+npm run pack:dir      # 只生成 release/win-unpacked
+npm run portable      # 只打便携版（复用 release/win-unpacked）
 ```
 
 开发态运行桌面壳（需先 `npm run build` 生成 `frontend/dist`）：
@@ -418,6 +420,35 @@ npm start
 ```
 
 脚本扫描 `desktop/release/win-unpacked/resources`：禁止出现 `.env`、`app.db` 以及 `uploads/`、`tests/`、`.venv/`、`node_modules/`；确认后端 sidecar 与前端入口存在；最后生成 `SHA256SUMS.txt`。
+
+### 便携版启动器
+
+便携版不再使用 electron-builder 的 `portable` 目标，因为它每次双击都会把几百 MB 的应用解压到 `%TEMP%` 再删除，主进程启动前有约 10 秒无响应。现在由自定义 NSIS 外壳负责启动：
+
+| 组成 | 位置 | 职责 |
+| --- | --- | --- |
+| 外壳脚本 | `desktop/build/portable/portable.nsi` | 判断缓存是否可用；未命中时先拉起启动画面，再解压并写入 `.ready` 标记 |
+| 启动画面 | `desktop/build/portable/Splash.cs` | 构建时用 `csc` 编译成无控制台窗口的 `splash.exe`，解压完成后按标志文件自动关闭 |
+| 构建脚本 | `scripts/build-portable.ps1` | 编译启动画面 → `7za` 打包 `win-unpacked` → `makensis` 生成单文件 exe |
+
+- 缓存目录：`%LOCALAPPDATA%\TreeThinking\portable\app-<版本>-<app.7z SHA256 前 8 位>`，带 `.ready` 标记才视为可用。
+- 缓存键包含应用包哈希：同版本重新打包也会重新解压，避免拿到旧文件；解压时会删除其它版本的缓存目录（旧版本正在运行时删除失败可忽略）。
+- 启动前仍设置 `PORTABLE_EXECUTABLE_DIR` / `PORTABLE_EXECUTABLE_FILE`，所以主进程的数据目录规则不变（优先 `<exe 所在目录>\data`）。
+- 首次解压只发生一次；缓存命中时外壳直接 `ExecWait` 缓存中的 exe，双击到主进程启动约 0.5 秒。
+- 构建依赖：`csc.exe`（.NET Framework 4.x）与 electron-builder 缓存中的 NSIS、`7za`（首次构建 MSI 时一并下载）。
+
+### 自动更新
+
+入口是 `desktop/updater.cjs`：`main.cjs` 在主窗口 `ready-to-show` 后调用 `checkOnStartup()`，设置弹窗通过 `tt:update-check` / `tt:app-version` 两个 IPC 提供手动检查与版本号。
+
+- **检查**：请求 `api.github.com/repos/ziyansh/Tree-thinking/releases/latest`，用 Electron 的 `net`（跟随系统代理），5 秒超时；只认正式版，忽略 GitHub 标记的 prerelease 与带后缀的 tag。
+- **版本判定**：最新版本取 tag 与资产文件名（`TreeThinking-<版本>-x64.msi`）中的较大值，避免发布时 tag 落后于实际产物；比较用内置 semver，不引入依赖。
+- **节流与跳过**：检查间隔 24 小时，状态写在 `<数据目录>\updates.json`（`lastCheckAt`、`skippedVersion`）；用户选择「跳过此版本」后不再提示该版本；手动检查忽略节流与跳过记录。
+- **便携版**：弹窗确认后用系统浏览器打开发布页，不自动替换 exe（运行中的 exe 无法被自身覆盖）。
+- **安装版**：弹窗确认后打开升级进度窗口 → 下载 `TreeThinking-<版本>-x64.msi` 到 `%TEMP%\TreeThinking-update` → 校验 SHA256（优先用 GitHub 资产 `digest`，其次用发布里的 `SHA256SUMS.txt`，都没有时记日志并跳过）→ 停止后端并退出 → 分离的 `install.cmd` 执行 `msiexec /i <msi> /qb! /norestart APPLICATIONFOLDER=<当前安装目录>` → 安装结束后自动启动新版本。
+- **失败处理**：下载或校验失败弹错误框，旧版本继续可用；`msiexec` 返回非 0 / 3010 时把返回码写入 `result.txt`，下次启动提示并可直接打开发布页。按「所有用户」安装的机器静默升级会因提权失败走这条兜底提示。
+- **发布要求**：Release 必须上传 `TreeThinking-<版本>-x64.msi`（安装版自动更新依赖该命名），tag 建议与 `desktop/package.json` 版本一致；便携版资产名不参与更新，仅用于页面跳转。
+- **限制**：开发态禁用检查；升级流程依赖未签名的 MSI，安装时可能出现「未知发布者」；无法跨大版本降级。
 
 ### 旧数据手动迁移
 

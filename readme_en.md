@@ -1,6 +1,6 @@
 # Tree Thinking — Branching Chat Canvas
 
-> Current version: **0.4.2** | [中文说明](readme.md)
+> Current version: **0.4.3** | [中文说明](readme.md)
 >
 > **WIP**: this project is still under active development; features and UI may change at any time and do not represent final quality.
 >
@@ -33,6 +33,8 @@ Choose either the installer or the portable build:
 | --- | --- | --- | --- |
 | Installer `TreeThinking-<version>-x64.msi` | Double-click the MSI and follow the wizard; per-user by default | `%APPDATA%\TreeThinking` | Uninstall from Apps & features; user data is kept by default |
 | Portable `TreeThinking-<version>-x64-portable.exe` | No installation; just double-click | `<exe folder>\data` when writable, otherwise `%APPDATA%\TreeThinking` | Delete the executable; remove data from the location above manually |
+
+On the first double-click, the portable build shows a “preparing runtime” splash while it unpacks the embedded app into `%LOCALAPPDATA%\TreeThinking\portable` (one folder per version; older versions are cleaned up on upgrade). Later launches start straight from that cache, so there is no repeated unpacking.
 
 On first launch, open Settings at the bottom-left, enter your API key, and save.
 
@@ -199,8 +201,11 @@ Rebuild only the MSI / portable packages (requires existing frontend and backend
 
 ```powershell
 cd desktop
-npm run dist
+npm run dist        # MSI + portable
+npm run portable    # portable only (reuses release\win-unpacked)
 ```
+
+The portable build is no longer electron-builder's `portable` target. It is produced by `scripts\build-portable.ps1` with a custom NSIS shell: an embedded 7z app package plus a splash window. The first run unpacks it into `%LOCALAPPDATA%\TreeThinking\portable\app-<version>-<package hash>` and later launches reuse that folder, so the splash appears almost immediately after double-clicking.
 
 Check the artifacts and generate SHA256:
 
@@ -334,6 +339,14 @@ You may use, modify, and distribute the project, including commercially, provide
 ## Changelog
 
 Versioning: each conversation iteration bumps one minor version (0.1.x) unless a specific target version is requested.
+
+### 0.4.3 — 2026-12-13
+- Improved: the portable build now starts much faster. The previous electron-builder portable package unpacked roughly 400 MB into `%TEMP%` on every double-click, leaving about 10 seconds with no feedback before the main process even started. It now uses a custom NSIS launcher: on a cache miss it shows a “preparing runtime” splash immediately and unpacks into `%LOCALAPPDATA%\TreeThinking\portable`; later double-clicks start straight from that cache (measured 0.3–0.9 s from double-click to app start, about 7 s for the first unpack behind the splash).
+- Improved: the portable cache folder is keyed by version plus the first 8 hex characters of the app package SHA256, so rebuilding the same version unpacks again automatically; other version folders are cleaned up during extraction.
+- Changed: the portable build is now produced by `scripts/build-portable.ps1` (`csc` compiles the splash, `7za` packs the unpacked directory, `makensis` wraps it into a single exe) instead of electron-builder's `portable` target. `npm run dist` still produces both the MSI and the portable build, and `npm run portable` / `npm run pack:dir` are new.
+- Added: the desktop app now checks for updates automatically in the background (GitHub latest release, throttled to once every 24 hours; each prompt can skip that version, and Settings → General also offers a manual check). When a newer version exists it asks for confirmation: the portable build opens the release page in the browser, while the installed build shows an upgrade progress window, downloads and verifies the MSI, then installs and restarts automatically without touching user data.
+- Docs: the README, development guide, and deployment guide now describe how the portable launcher and auto-update work, where they cache, and the new packaging commands.
+- Version: bumped to 0.4.3.
 
 ### 0.4.2 — 2026-12-10
 - Added: the desktop app (including the portable build) shows a frameless “Starting” splash as soon as it launches and closes it once the backend and main window are ready, so double-clicking never feels unresponsive.

@@ -391,7 +391,7 @@ cd ..
 
 1. `frontend` → `npm run build`；
 2. `backend` → PyInstaller，生成 `backend/dist/tree-thinking-backend`；
-3. `desktop` → `npm run dist`，即 `electron-builder --win msi portable --publish never`。
+3. `desktop` → `npm run dist`，先 `electron-builder --win msi` 生成 MSI，再调用 `scripts\build-portable.ps1` 生成便携版。
 
 已有的前端或后端产物可以跳过：
 
@@ -410,17 +410,25 @@ npm run build
 cd ..
 .\scripts\build-backend.ps1
 cd desktop
-npx electron-builder --win portable --publish never
+npm run pack:dir     # 重新生成 release\win-unpacked（含最新前端与 sidecar）
+npm run portable     # 打包便携版
 cd ..
 ```
 
 产物为 `desktop\release\TreeThinking-<版本>-x64-portable.exe`，同名文件会被覆盖。
 
+便携版由 `scripts\build-portable.ps1` 生成，不再是 electron-builder 的 `portable` 目标：
+
+- 工作流程：`csc` 编译启动画面 → `7za` 把 `win-unpacked` 打成 `app.7z` → `makensis` 用 `desktop\build\portable\portable.nsi` 封装成单文件。
+- 双击后的行为：首次运行立即显示启动画面，把内置包解压到 `%LOCALAPPDATA%\TreeThinking\portable\app-<版本>-<包哈希>`；之后直接启动缓存中的应用，不再解压。
+- 缓存键包含 `app.7z` 的 SHA256 前 8 位，同版本重新打包后旧缓存自动失效；解压时会清理其它版本的缓存目录。
+- 需要 `csc.exe`（.NET Framework 4.x）以及 electron-builder 缓存中的 NSIS 与 `7za`；后者在首次 `npm run dist` 时随 MSI 一起下载。
+
 注意事项：
 
 - 先完全退出正在运行的 Tree Thinking，否则 exe 被占用会导致写入失败。
 - 若解包目录残留导致异常，可删除 `desktop\release\win-unpacked` 后重试；它只是构建中间产物。
-- 仅打便携版不需要 WiX，但仍会用到 NSIS 与 winCodeSign，首次构建需要联网下载。
+- `scripts\build-portable.ps1` 需要 `release\win-unpacked` 已存在；直接运行会提示先构建。
 
 ### 11.6 只构建 MSI
 
@@ -443,6 +451,12 @@ MSI 首次构建会下载 WiX 4，耗时与网络相关。`npm run dist` 会同�
 - 不允许出现 `uploads/`、`tests/`、`.venv/`、`node_modules/`；
 - 必须存在后端 sidecar 与前端 `index.html`；
 - 为当前版本的 MSI / 便携版生成 `SHA256SUMS.txt`（只构建了便携版时，清单中只有便携版）。
+
+发布到 GitHub Release 时注意（桌面端自动更新依赖这些约定）：
+
+- MSI 资产名必须是 `TreeThinking-<版本>-x64.msi`，安装版才能找到并静默升级；
+- tag 建议与 `desktop\package.json` 的版本一致；程序取 tag 与资产名中的较大版本，tag 落后不会漏更新；
+- `SHA256SUMS.txt` 建议一并上传：GitHub 资产的 `digest` 优先用于校验，缺失时回退到该文件。
 
 ### 11.8 常见问题
 

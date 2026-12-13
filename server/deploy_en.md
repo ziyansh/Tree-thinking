@@ -391,7 +391,7 @@ The script runs, in order:
 
 1. `frontend` → `npm run build`;
 2. `backend` → PyInstaller, producing `backend/dist/tree-thinking-backend`;
-3. `desktop` → `npm run dist`, i.e. `electron-builder --win msi portable --publish never`.
+3. `desktop` → `npm run dist`, which runs `electron-builder --win msi` for the MSI and then `scripts\build-portable.ps1` for the portable build.
 
 If the frontend or backend output is already current, skip it:
 
@@ -410,17 +410,25 @@ npm run build
 cd ..
 .\scripts\build-backend.ps1
 cd desktop
-npx electron-builder --win portable --publish never
+npm run pack:dir     # regenerate release\win-unpacked with the latest frontend and sidecar
+npm run portable     # package the portable build
 cd ..
 ```
 
 The output is `desktop\release\TreeThinking-<version>-x64-portable.exe`; an existing file with the same name is overwritten.
 
+The portable build is produced by `scripts\build-portable.ps1` instead of electron-builder's `portable` target:
+
+- Pipeline: `csc` compiles the splash window → `7za` packs `win-unpacked` into `app.7z` → `makensis` wraps it into a single exe using `desktop\build\portable\portable.nsi`.
+- Runtime behavior: the first run shows the splash immediately and unpacks the embedded package into `%LOCALAPPDATA%\TreeThinking\portable\app-<version>-<package hash>`; later runs start straight from that cache.
+- The cache key includes the first 8 hex characters of the `app.7z` SHA256, so rebuilding the same version invalidates the old cache; stale version folders are removed during extraction.
+- Requires `csc.exe` (.NET Framework 4.x) plus the NSIS and `7za` copies in the electron-builder cache, which are downloaded along with the first MSI build.
+
 Notes:
 
 - Fully exit any running Tree Thinking instance first, otherwise the exe is locked and cannot be overwritten.
 - If a stale unpacked directory causes trouble, delete `desktop\release\win-unpacked` and retry; it is only an intermediate build directory.
-- The portable target does not need WiX, but it still uses NSIS and winCodeSign, which are downloaded on the first build.
+- `scripts\build-portable.ps1` requires `release\win-unpacked` to exist and stops with a hint if it is missing.
 
 ### 11.6 Build Only the MSI
 
@@ -443,6 +451,12 @@ The script inspects `desktop\release\win-unpacked\resources`:
 - `uploads/`, `tests/`, `.venv/`, and `node_modules/` must not appear;
 - the backend sidecar and the frontend `index.html` must exist;
 - it generates `SHA256SUMS.txt` for the current version's MSI / portable artifacts (if only the portable build was built, the manifest contains only that file).
+
+When publishing to GitHub Releases, keep these conventions for the desktop auto-update:
+
+- the MSI asset must be named `TreeThinking-<version>-x64.msi`, otherwise the installed build cannot find and silently upgrade itself;
+- the tag should match the `desktop\package.json` version; the app uses the larger of the tag and asset-name version, so a lagging tag does not miss updates;
+- upload `SHA256SUMS.txt` as well: the GitHub asset `digest` is used for verification first, and this file is the fallback.
 
 ### 11.8 Troubleshooting
 

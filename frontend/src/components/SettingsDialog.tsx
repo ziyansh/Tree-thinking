@@ -17,6 +17,7 @@ import type {
 } from '../api/types'
 import { useGraphStore } from '../store/graphStore'
 import { useEscapeHandler } from '../lib/escapeStack'
+import { checkDesktopUpdate, desktopAppVersion, isDesktopApp } from '../lib/desktop'
 
 interface SettingsDialogProps {
   open: boolean
@@ -549,6 +550,50 @@ function Row({
 /** 去掉模型 id 末尾的 6 位版本号，便于展示简短名称 */
 function stripModelVersion(value: string): string {
   return value.replace(/-\d{6}$/, '')
+}
+
+/** 版本与更新检查：仅桌面端显示，检查结果由主进程弹窗处理 */
+function UpdateRow() {
+  const desktop = isDesktopApp()
+  const [version, setVersion] = useState('')
+  const [status, setStatus] = useState('')
+  const [checking, setChecking] = useState(false)
+
+  useEffect(() => {
+    if (!desktop) return
+    void desktopAppVersion().then((value) => {
+      if (value) setVersion(value)
+    })
+  }, [desktop])
+
+  if (!desktop) return null
+
+  const handleCheck = async () => {
+    setChecking(true)
+    setStatus('正在检查…')
+    const result = await checkDesktopUpdate()
+    setStatus(result?.message || '检查失败，请稍后重试')
+    setChecking(false)
+  }
+
+  return (
+    <Row
+      label="版本与更新"
+      hint={version ? `当前版本 ${version}；检查更新会访问 GitHub` : '检查更新会访问 GitHub'}
+    >
+      <div className="flex items-center gap-3">
+        {status && <span className="text-[13px] text-muted">{status}</span>}
+        <button
+          type="button"
+          disabled={checking}
+          onClick={() => void handleCheck()}
+          className="flex-none rounded-lg border border-subtle px-3 py-1.5 text-[12px] text-body transition-colors duration-150 hover:border-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          检查更新
+        </button>
+      </div>
+    </Row>
+  )
 }
 
 /** 把模型 id / name 格式化成易读名称，例如 Doubao-Seed-2.1-lite */
@@ -1401,6 +1446,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                           }
                         />
                       </Row>
+
+                      <UpdateRow />
                     </Section>
                   </>
                 )}
